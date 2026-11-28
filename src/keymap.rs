@@ -196,7 +196,7 @@ impl Keymap {
             (ctrl(Char('f')), CommandKind::FocusQuery),
             (ctrl(Char('p')), CommandKind::FindConnection),
             (ctrl(Char('a')), CommandKind::FindTab),
-            (ctrl(Char('o')), CommandKind::ToggleFullscreen),
+            (ctrl(Char(' ')), CommandKind::ToggleFullscreen),
             (ctrl(Char('h')), CommandKind::FocusLeft),
             (ctrl(Char('k')), CommandKind::FocusUp),
             (ctrl(Char('l')), CommandKind::FocusRight),
