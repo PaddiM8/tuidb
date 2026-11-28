@@ -293,6 +293,7 @@ impl MainView {
         }
 
         self.reported_row_count = Some(result.row_count);
+        self.tabs.last_mut().map(|t| t.grid_mut().clear_selection());
     }
 
     pub fn set_query_status(&mut self, status: Option<QueryStatus>) {

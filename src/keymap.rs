@@ -32,6 +32,15 @@ fn single(key: KeyCode) -> Vec<KeyCombo> {
     }]
 }
 
+fn single_with_mode(key: KeyCode, mode: Mode) -> Vec<KeyCombo> {
+    vec![KeyCombo {
+        modifiers: None,
+        key: key,
+        second_key: None,
+        mode: mode,
+    }]
+}
+
 fn ctrl(key: KeyCode) -> Vec<KeyCombo> {
     Mode::all()
         .into_iter()
@@ -208,6 +217,18 @@ impl Keymap {
             (ctrl(KeyCode::Down), CommandKind::FocusDown),
             (ctrl(KeyCode::Enter), CommandKind::RunQuery),
             (single(KeyCode::F(5)), CommandKind::RunQuery),
+            (
+                single_with_mode(KeyCode::F(5), Mode::Insert),
+                CommandKind::RunQuery,
+            ),
+            (
+                single_with_mode(KeyCode::F(5), Mode::Visual),
+                CommandKind::RunQuery,
+            ),
+            (
+                single_with_mode(KeyCode::F(5), Mode::Search),
+                CommandKind::RunQuery,
+            ),
         ]);
 
         let mut double_keys_by_mode = HashMap::new();
