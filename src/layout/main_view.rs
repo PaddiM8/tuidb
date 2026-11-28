@@ -229,6 +229,10 @@ impl MainView {
         self.tabs.last().map(|t| t.tab_id())
     }
 
+    pub fn tables(&self) -> &Vec<String> {
+        &self.tables
+    }
+
     pub fn table_name(&self) -> Option<&String> {
         self.tabs
             .last()
@@ -259,6 +263,12 @@ impl MainView {
                 )
             })
             .map(|i| self.tabs.remove(i));
+
+        self.tables
+            .iter()
+            .position(|t| t == &table_name)
+            .map(|i| self.table_list.select(i));
+
         if let Some(existing_tab) = existing_tab {
             let tab_id = existing_tab.tab_id();
             self.tabs.push(existing_tab);

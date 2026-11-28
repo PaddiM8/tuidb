@@ -1,10 +1,22 @@
+use std::fmt::Display;
+
 use ratatui::layout::{Constraint, Layout, Rect};
 
-use crate::layout::{Action, CommandKind};
+use crate::layout::{Action, CommandKind, main_view::TabId};
 
-pub mod connections_dialog;
 pub mod find_dialog;
-pub mod tab_dialog;
+
+#[derive(Clone)]
+pub struct TabDialogEntry {
+    pub tab_id: TabId,
+    pub name: String,
+}
+
+impl Display for TabDialogEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name.as_str())
+    }
+}
 
 fn centered(area: Rect, w: u16, h: u16) -> Rect {
     let [_, v, _] = Layout::vertical([
@@ -26,7 +38,7 @@ fn centered(area: Rect, w: u16, h: u16) -> Rect {
 
 fn build_dialog_action(action: &CommandKind) -> Option<Action> {
     match action {
-        CommandKind::Submit => Some(Action::CloseDialog),
+        CommandKind::Submit => Some(Action::SubmitDialog),
         CommandKind::CloseDialog => Some(Action::CloseDialog),
         _ => None,
     }

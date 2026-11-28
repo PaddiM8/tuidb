@@ -14,10 +14,7 @@ use crate::{
         CommandKind::{self},
         DbEvent, View,
         components::{Component, query_editor::QueryEditor},
-        dialogs::{
-            connections_dialog::ConnectionsDialog,
-            tab_dialog::{TabDialog, TabDialogEntry},
-        },
+        dialogs::{TabDialogEntry, find_dialog::FindDialog},
         main_view::{MainView, TabId},
         start_view::StartView,
     },
@@ -35,6 +32,7 @@ enum ActiveDialog {
     None,
     Connections,
     Tabs,
+    Tables,
 }
 
 #[derive(Debug, Clone, Hash, Eq, PartialEq)]
@@ -54,8 +52,9 @@ pub struct App {
     connections: HashMap<ConnectionKey, DatabaseConnection>,
     active_main_view_key: Option<ConnectionKey>,
     start_view: StartView,
-    connections_dialog: ConnectionsDialog,
-    tab_dialog: TabDialog,
+    connections_dialog: FindDialog<String>,
+    tab_dialog: FindDialog<TabDialogEntry>,
+    table_dialog: FindDialog<String>,
 }
 
 impl App {
@@ -63,6 +62,7 @@ impl App {
         let keymap = Keymap::build_global(&config.keymap.global);
         let connections_keymap = Keymap::build_find_dialog(&config.keymap.find_dialog);
         let tab_keymap = Keymap::build_find_dialog(&config.keymap.find_dialog);
+        let table_keymap = Keymap::build_find_dialog(&config.keymap.find_dialog);
 
         Self {
             should_quit: false,
@@ -78,8 +78,9 @@ impl App {
             start_view: StartView::new(),
             active_view: ActiveView::Start,
             active_dialog: ActiveDialog::Connections,
-            connections_dialog: ConnectionsDialog::new(connections_keymap),
-            tab_dialog: TabDialog::new(tab_keymap),
+            connections_dialog: FindDialog::new(String::from("Connections"), connections_keymap),
+            tab_dialog: FindDialog::new(String::from("Tabs"), tab_keymap),
+            table_dialog: FindDialog::new(String::from("Tables"), table_keymap),
         }
     }
 
@@ -98,6 +99,8 @@ impl App {
             self.connections_dialog.handle_key(event)
         } else if let ActiveDialog::Tabs = self.active_dialog {
             self.tab_dialog.handle_key(event)
+        } else if let ActiveDialog::Tables = self.active_dialog {
+            self.table_dialog.handle_key(event)
         } else if let ActiveView::Start = self.active_view {
             self.start_view.handle_key(event)
         } else if let ActiveView::Main = self.active_view {
@@ -130,6 +133,8 @@ impl App {
             self.connections_dialog.handle_command(command.clone())
         } else if let ActiveDialog::Tabs = self.active_dialog {
             self.tab_dialog.handle_command(command.clone())
+        } else if let ActiveDialog::Tables = self.active_dialog {
+            self.table_dialog.handle_command(command.clone())
         } else if let ActiveView::Start = self.active_view {
             self.start_view.handle_command(command.clone())
         } else if let ActiveView::Main = self.active_view {
@@ -196,12 +201,14 @@ impl App {
 
         match self.active_dialog {
             ActiveDialog::Connections => {
+                let entries: Vec<&String> =
+                    self.config.connections.iter().map(|c| &c.name).collect();
                 self.connections_dialog.render(
                     frame,
                     &self.theme,
                     frame.area(),
                     Block::bordered().border_style(self.theme.border_selected),
-                    &self.config.connections,
+                    &entries,
                 );
             }
             ActiveDialog::Tabs => {
@@ -221,7 +228,23 @@ impl App {
                     // Don't include the current tab
                     .filter(|e| current_tab_id.is_none_or(|t| t != e.tab_id))
                     .collect();
+                let borrowed_entries: Vec<&TabDialogEntry> = entries.iter().collect();
                 self.tab_dialog.render(
+                    frame,
+                    &self.theme,
+                    frame.area(),
+                    Block::bordered().border_style(self.theme.border_selected),
+                    &borrowed_entries,
+                );
+            }
+            ActiveDialog::Tables => {
+                let entries: Vec<&String> = self
+                    .active_main_view_key
+                    .as_ref()
+                    .and_then(|k| self.main_views.get(&k))
+                    .map(|m| m.tables().iter().collect())
+                    .unwrap_or(Vec::new());
+                self.table_dialog.render(
                     frame,
                     &self.theme,
                     frame.area(),
@@ -276,9 +299,16 @@ impl App {
 
                 self.set_dialog(ActiveDialog::None);
             }
+            Action::SubmitDialog => {
+                self.handle_dialog_submit();
+            }
             Action::OpenTabDialog => {
                 self.tab_dialog.reset();
                 self.set_dialog(ActiveDialog::Tabs)
+            }
+            Action::OpenTableDialog => {
+                self.table_dialog.reset();
+                self.set_dialog(ActiveDialog::Tables)
             }
             Action::OpenConnectionsDialog => {
                 self.connections_dialog.reset();
@@ -308,7 +338,6 @@ impl App {
                     MainView::new(self.config.keymap.clone()),
                 );
                 self.active_main_view_key = Some(connection_key.clone());
-                self.set_view(ActiveView::Main);
 
                 let tx = self.action_tx.clone();
                 tokio::spawn(async move {
@@ -519,6 +548,31 @@ impl App {
         }
     }
 
+    fn handle_dialog_submit(&mut self) {
+        let action = match self.active_dialog {
+            ActiveDialog::None => None,
+            ActiveDialog::Connections => self
+                .connections_dialog
+                .selected_value()
+                .map(|x| Action::OpenConnection(x.clone())),
+            ActiveDialog::Tabs => self
+                .tab_dialog
+                .selected_value()
+                .map(|x| Action::OpenTab(x.tab_id)),
+            ActiveDialog::Tables => self
+                .table_dialog
+                .selected_value()
+                .map(|x| Action::OpenTable(x.clone())),
+        };
+
+        self.set_view(ActiveView::Main);
+        self.active_dialog = ActiveDialog::None;
+
+        if let Some(action) = action {
+            self.handle_action(action);
+        }
+    }
+
     fn active_main_view(&self) -> Option<&MainView> {
         match &self.active_main_view_key {
             Some(key) => self.main_views.get(&key),
@@ -553,8 +607,9 @@ fn build_action(command: Command) -> Option<Action> {
     match command.kind {
         CommandKind::Quit => Some(Action::Quit),
         CommandKind::CloseDialog => Some(Action::CloseDialog),
-        CommandKind::FindTab => Some(Action::OpenTabDialog),
         CommandKind::FindConnection => Some(Action::OpenConnectionsDialog),
+        CommandKind::FindTab => Some(Action::OpenTabDialog),
+        CommandKind::FindTable => Some(Action::OpenTableDialog),
         _ => None,
     }
 }

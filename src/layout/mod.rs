@@ -41,7 +41,7 @@ pub struct Command {
     pub multiplier: u32,
 }
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CommandKind {
     Unresolved(Vec<KeyEvent>),
@@ -84,8 +84,9 @@ pub enum CommandKind {
 
     // Dialogs
     CloseDialog,
-    FindTab,
     FindConnection,
+    FindTab,
+    FindTable,
 }
 
 #[derive(Clone, Debug)]
@@ -108,9 +109,11 @@ pub enum Action {
     Db(TabId, ConnectionKey, DbEvent),
 
     // Dialogs
+    SubmitDialog,
     CloseDialog,
-    OpenTabDialog,
     OpenConnectionsDialog,
+    OpenTabDialog,
+    OpenTableDialog,
 }
 
 #[derive(Clone, Debug)]
