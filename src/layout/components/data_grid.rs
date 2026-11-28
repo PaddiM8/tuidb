@@ -52,6 +52,10 @@ impl DataGrid {
         self.state.select_column(None);
     }
 
+    pub fn select_column(&mut self, index: usize) {
+        self.state.select_column(Some(index));
+    }
+
     pub fn render(
         &mut self,
         frame: &mut Frame,

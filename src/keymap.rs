@@ -206,6 +206,7 @@ impl Keymap {
             (ctrl(Char('p')), CommandKind::FindConnection),
             (ctrl(Char('a')), CommandKind::FindTab),
             (ctrl(Char('t')), CommandKind::FindTable),
+            (ctrl(Char('g')), CommandKind::FindColumn),
             (ctrl(Char(' ')), CommandKind::ToggleFullscreen),
             (ctrl(Char('h')), CommandKind::FocusLeft),
             (ctrl(Char('k')), CommandKind::FocusUp),

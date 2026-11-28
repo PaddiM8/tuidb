@@ -233,6 +233,14 @@ impl MainView {
         &self.tables
     }
 
+    pub fn columns(&self) -> &[String] {
+        match self.tabs().last() {
+            Some(Tab::Filter(filter_tab)) => &filter_tab.table_header,
+            Some(Tab::Query(query_tab)) => &query_tab.table_header,
+            None => &[],
+        }
+    }
+
     pub fn table_name(&self) -> Option<&String> {
         self.tabs
             .last()
@@ -314,6 +322,13 @@ impl MainView {
 
     pub fn set_tables(&mut self, tables: Vec<String>) {
         self.tables = tables;
+    }
+
+    pub fn select_column(&mut self, column_name: &str) {
+        let index = self.columns().iter().position(|c| c == column_name);
+        if let Some(grid) = self.tabs.last_mut().map(Tab::grid_mut) {
+            index.map(|c| grid.select_column(c));
+        }
     }
 
     pub fn query_options(&self) -> Option<&QueryOptions> {

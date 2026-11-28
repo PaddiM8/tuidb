@@ -33,6 +33,7 @@ enum ActiveDialog {
     Connections,
     Tabs,
     Tables,
+    Columns,
 }
 
 #[derive(Debug, Clone, Hash, Eq, PartialEq)]
@@ -55,6 +56,7 @@ pub struct App {
     connections_dialog: FindDialog<String>,
     tab_dialog: FindDialog<TabDialogEntry>,
     table_dialog: FindDialog<String>,
+    column_dialog: FindDialog<String>,
 }
 
 impl App {
@@ -63,6 +65,7 @@ impl App {
         let connections_keymap = Keymap::build_find_dialog(&config.keymap.find_dialog);
         let tab_keymap = Keymap::build_find_dialog(&config.keymap.find_dialog);
         let table_keymap = Keymap::build_find_dialog(&config.keymap.find_dialog);
+        let column_keymap = Keymap::build_find_dialog(&config.keymap.find_dialog);
 
         Self {
             should_quit: false,
@@ -81,6 +84,7 @@ impl App {
             connections_dialog: FindDialog::new(String::from("Connections"), connections_keymap),
             tab_dialog: FindDialog::new(String::from("Tabs"), tab_keymap),
             table_dialog: FindDialog::new(String::from("Tables"), table_keymap),
+            column_dialog: FindDialog::new(String::from("Columns"), column_keymap),
         }
     }
 
@@ -101,6 +105,8 @@ impl App {
             self.tab_dialog.handle_key(event)
         } else if let ActiveDialog::Tables = self.active_dialog {
             self.table_dialog.handle_key(event)
+        } else if let ActiveDialog::Columns = self.active_dialog {
+            self.column_dialog.handle_key(event)
         } else if let ActiveView::Start = self.active_view {
             self.start_view.handle_key(event)
         } else if let ActiveView::Main = self.active_view {
@@ -135,6 +141,8 @@ impl App {
             self.tab_dialog.handle_command(command.clone())
         } else if let ActiveDialog::Tables = self.active_dialog {
             self.table_dialog.handle_command(command.clone())
+        } else if let ActiveDialog::Columns = self.active_dialog {
+            self.column_dialog.handle_command(command.clone())
         } else if let ActiveView::Start = self.active_view {
             self.start_view.handle_command(command.clone())
         } else if let ActiveView::Main = self.active_view {
@@ -252,6 +260,21 @@ impl App {
                     &entries,
                 );
             }
+            ActiveDialog::Columns => {
+                let entries: Vec<&String> = self
+                    .active_main_view_key
+                    .as_ref()
+                    .and_then(|k| self.main_views.get(&k))
+                    .map(|m| m.columns().iter().collect())
+                    .unwrap_or(Vec::new());
+                self.column_dialog.render(
+                    frame,
+                    &self.theme,
+                    frame.area(),
+                    Block::bordered().border_style(self.theme.border_selected),
+                    &entries,
+                );
+            }
             ActiveDialog::None => (),
         }
     }
@@ -302,6 +325,10 @@ impl App {
             Action::SubmitDialog => {
                 self.handle_dialog_submit();
             }
+            Action::OpenConnectionsDialog => {
+                self.connections_dialog.reset();
+                self.set_dialog(ActiveDialog::Connections)
+            }
             Action::OpenTabDialog => {
                 self.tab_dialog.reset();
                 self.set_dialog(ActiveDialog::Tabs)
@@ -310,9 +337,9 @@ impl App {
                 self.table_dialog.reset();
                 self.set_dialog(ActiveDialog::Tables)
             }
-            Action::OpenConnectionsDialog => {
-                self.connections_dialog.reset();
-                self.set_dialog(ActiveDialog::Connections)
+            Action::OpenColumnDialog => {
+                self.column_dialog.reset();
+                self.set_dialog(ActiveDialog::Columns)
             }
             Action::OpenConnection(connection_name) => {
                 let Some(config) = self
@@ -389,6 +416,13 @@ impl App {
 
                     let _ = tx.send(action);
                 });
+            }
+            Action::SelectColumn(column_name) => {
+                let Some(main_view) = self.active_main_view_mut() else {
+                    return;
+                };
+
+                main_view.select_column(&column_name);
             }
             Action::RunRawQuery(query) => {
                 let Some(connection_key) = self.active_main_view_key.as_ref() else {
@@ -563,6 +597,10 @@ impl App {
                 .table_dialog
                 .selected_value()
                 .map(|x| Action::OpenTable(x.clone())),
+            ActiveDialog::Columns => self
+                .column_dialog
+                .selected_value()
+                .map(|x| Action::SelectColumn(x.clone())),
         };
 
         self.set_view(ActiveView::Main);
@@ -610,6 +648,7 @@ fn build_action(command: Command) -> Option<Action> {
         CommandKind::FindConnection => Some(Action::OpenConnectionsDialog),
         CommandKind::FindTab => Some(Action::OpenTabDialog),
         CommandKind::FindTable => Some(Action::OpenTableDialog),
+        CommandKind::FindColumn => Some(Action::OpenColumnDialog),
         _ => None,
     }
 }

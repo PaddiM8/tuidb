@@ -87,6 +87,7 @@ pub enum CommandKind {
     FindConnection,
     FindTab,
     FindTable,
+    FindColumn,
 }
 
 #[derive(Clone, Debug)]
@@ -103,6 +104,7 @@ pub enum Action {
     OpenTab(TabId),
     OpenConnection(String),
     OpenTable(String),
+    SelectColumn(String),
     RunRawQuery(String),
     Filter(String),
     Sort(Option<QuerySorting>),
@@ -114,6 +116,7 @@ pub enum Action {
     OpenConnectionsDialog,
     OpenTabDialog,
     OpenTableDialog,
+    OpenColumnDialog,
 }
 
 #[derive(Clone, Debug)]
