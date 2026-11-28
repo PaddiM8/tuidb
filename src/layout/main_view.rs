@@ -471,7 +471,7 @@ impl MainView {
         if let Some(status_message) = &self.status_message
             && Instant::now() <= status_message.1
         {
-            let status = Paragraph::new::<&str>(status_message.0.as_str());
+            let status = Paragraph::new(format!("| {}", status_message.0));
             frame.render_widget(status, status_area);
         };
 
