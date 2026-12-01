@@ -245,7 +245,7 @@ impl DataGrid {
         };
 
         // Find the offset of the selected cell
-        let offset_x = selected_cell.1.saturating_sub(self.horizontal_scroll);
+        let offset_x = selected_cell.1;
         let offset_y = selected_cell.0.saturating_sub(self.state.offset());
 
         let mut x = 0;
@@ -368,7 +368,7 @@ impl Component for DataGrid {
                     let mut selected_value = self
                         .rows
                         .get(selected_cell.0)
-                        .and_then(|row| row.get(selected_cell.1))
+                        .and_then(|row| row.get(selected_cell.1 + self.horizontal_scroll))
                         .and_then(|cell| cell.text())
                         .unwrap_or(String::new());
 
