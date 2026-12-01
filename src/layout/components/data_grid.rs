@@ -5,7 +5,7 @@ use edtui::{EditorEventHandler, EditorMode, EditorState, EditorTheme, EditorView
 use ratatui::{
     Frame,
     layout::{Constraint, Offset, Rect, Size},
-    style::{Style, Stylize},
+    style::Stylize,
     text::Text,
     widgets::{Block, Clear, Paragraph, Wrap},
 };
@@ -581,6 +581,7 @@ fn build_row<'a>(
 ) -> Row<'a> {
     let selected_x = selected_cell.map(|pair| pair.1);
     let selected_y = selected_cell.map(|pair| pair.0);
+    let is_row_selected = selected_y.map_or(false, |y| y == row_index);
     let cells = items[row_index]
         .iter()
         .skip(horizontal_scroll)
@@ -588,7 +589,6 @@ fn build_row<'a>(
         .enumerate()
         .map(|(column_index, c)| {
             let is_column_selected = selected_x.map_or(false, |x| x == column_index);
-            let is_row_selected = selected_y.map_or(false, |y| y == row_index);
 
             let edited_cell = edited_cells.get(&(row_index as i32, column_index as i32));
             let is_edited = edited_cell.is_some();
@@ -604,17 +604,17 @@ fn build_row<'a>(
                 theme,
             );
 
-            if is_deleted {
-                cell.style(Style::new().bg(theme.red))
-            } else {
-                cell
+            match (is_deleted, is_column_selected) {
+                (true, true) => cell.style(theme.item_removed_selected),
+                (true, false) => cell.style(theme.item_removed),
+                _ => cell,
             }
         });
 
-    if is_deleted {
-        Row::new(cells).style(Style::new().bg(theme.red))
-    } else {
-        Row::new(cells)
+    match (is_deleted, is_row_selected) {
+        (true, true) => Row::new(cells).style(theme.item_removed_selected),
+        (true, false) => Row::new(cells).style(theme.item_removed),
+        _ => Row::new(cells),
     }
 }
 

@@ -16,6 +16,8 @@ pub struct Theme {
     pub item_edited: Style,
     pub item_edited_selected: Style,
     pub item_edited_selected_secondary: Style,
+    pub item_removed: Style,
+    pub item_removed_selected: Style,
     pub black: Color,
     pub red: Color,
     pub green: Color,
@@ -46,6 +48,8 @@ impl Theme {
             item_edited: Style::new().bg(Color::Yellow),
             item_edited_selected: Style::new().bg(Color::LightYellow),
             item_edited_selected_secondary: Style::new().bg(Color::LightYellow),
+            item_removed: Style::new().bg(Color::Red),
+            item_removed_selected: Style::new().bg(Color::LightRed),
             black: Color::Black,
             red: Color::Red,
             green: Color::Green,
@@ -80,6 +84,8 @@ impl Theme {
             item_edited_selected_secondary: Style::new()
                 .bg(Color::Rgb(166, 95, 0))
                 .fg(Color::White),
+            item_removed: Style::new().bg(Color::Rgb(159, 7, 18)).fg(Color::White),
+            item_removed_selected: Style::new().bg(Color::Rgb(193, 0, 7)).fg(Color::White),
             black: Color::Black,
             red: Color::Rgb(193, 0, 7),
             green: Color::Rgb(0, 130, 54),
