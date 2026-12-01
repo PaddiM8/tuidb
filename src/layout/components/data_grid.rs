@@ -1,18 +1,18 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crossterm::event::{KeyCode, KeyEvent};
 use edtui::{EditorEventHandler, EditorMode, EditorState, EditorTheme, EditorView};
 use ratatui::{
     Frame,
     layout::{Constraint, Offset, Rect, Size},
-    style::Stylize,
+    style::{Style, Stylize},
     text::Text,
     widgets::{Block, Clear, Paragraph, Wrap},
 };
 use ratatui_table::{Cell, Row, Table, TableState};
 
 use crate::{
-    database::{GridCell, QuerySorting, QueryStatus, RowUpdate},
+    database::{GridCell, QuerySorting, QueryStatus, RowDeletion, RowUpdate},
     keymap::Keymap,
     layout::{
         Action, Command, CommandKind, DbResult, Mode,
@@ -28,6 +28,7 @@ pub struct DataGrid {
     primary_key: Option<Vec<String>>,
     is_editable: bool,
     edited_cells: HashMap<(i32, i32), GridCell>,
+    deleted_rows: HashSet<usize>,
     state: TableState,
     input: Option<EditorState>,
     input_events: EditorEventHandler,
@@ -54,6 +55,7 @@ impl DataGrid {
             primary_key: None,
             is_editable: is_editable,
             edited_cells: HashMap::new(),
+            deleted_rows: HashSet::new(),
             state: TableState::default(),
             input: None,
             input_events: event_handler,
@@ -75,7 +77,8 @@ impl DataGrid {
     }
 
     pub fn clear_updates(&mut self) {
-        self.edited_cells = HashMap::new();
+        self.edited_cells.clear();
+        self.deleted_rows.clear();
     }
 
     pub fn set_content(
@@ -86,7 +89,8 @@ impl DataGrid {
     ) {
         self.header = header;
         self.rows = rows;
-        self.edited_cells = HashMap::new();
+        self.edited_cells.clear();
+        self.deleted_rows.clear();
 
         match primary_key {
             DbResult::NewData(primary_key) => self.primary_key = Some(primary_key),
@@ -106,7 +110,7 @@ impl DataGrid {
     }
 
     pub fn update_count(&self) -> usize {
-        self.edited_cells.len()
+        self.edited_cells.len() + self.deleted_rows.len()
     }
 
     pub fn mode(&self) -> Mode {
@@ -217,6 +221,7 @@ impl DataGrid {
                 &self.rows,
                 selected_cell,
                 &self.edited_cells,
+                self.deleted_rows.contains(&i),
                 i,
                 self.horizontal_scroll,
                 self.visible_column_count,
@@ -380,6 +385,11 @@ impl Component for DataGrid {
                     self.input = Some(editor_state)
                 }
             }
+            CommandKind::DeleteRow => {
+                if let Some(selected) = self.state.selected() {
+                    self.deleted_rows.insert(selected);
+                }
+            }
             CommandKind::ApplyUpdates => {
                 let mut edited_by_row: HashMap<i32, Vec<(i32, GridCell)>> = HashMap::new();
                 for (position, edited_cell) in &mut self.edited_cells {
@@ -431,7 +441,24 @@ impl Component for DataGrid {
                     updates.push(update);
                 }
 
-                actions.push(Action::ApplyUpdates(updates));
+                let mut deletions = Vec::new();
+                for row_index in &self.deleted_rows {
+                    let deletion = RowDeletion {
+                        primary_key: primary_key_indices
+                            .iter()
+                            .map(|i| {
+                                (
+                                    primary_key[*i].clone(),
+                                    self.rows[*row_index as usize][*i].clone(),
+                                )
+                            })
+                            .collect(),
+                    };
+
+                    deletions.push(deletion);
+                }
+
+                actions.push(Action::ApplyUpdates(updates, deletions));
                 actions.push(Action::RefreshTable);
             }
             CommandKind::Left => {
@@ -443,6 +470,10 @@ impl Component for DataGrid {
                 for _ in 0..command.multiplier {
                     self.state.select_next();
                 }
+
+                if self.state.selected_column().is_none() {
+                    self.state.select_next_column();
+                }
             }
             CommandKind::Right => {
                 for _ in 0..command.multiplier {
@@ -452,6 +483,10 @@ impl Component for DataGrid {
             CommandKind::Up => {
                 for _ in 0..command.multiplier {
                     self.state.select_previous();
+                }
+
+                if self.state.selected_column().is_none() {
+                    self.state.select_next_column();
                 }
             }
             CommandKind::HalfPageDown => {
@@ -535,6 +570,7 @@ fn build_row<'a>(
     items: &'a Vec<Vec<GridCell>>,
     selected_cell: Option<(usize, usize)>,
     edited_cells: &'a HashMap<(i32, i32), GridCell>,
+    is_deleted: bool,
     row_index: usize,
     horizontal_scroll: usize,
     column_count: usize,
@@ -557,7 +593,7 @@ fn build_row<'a>(
             let is_edited = edited_cell.is_some();
             let cell = edited_cell.unwrap_or(c);
 
-            build_cell(
+            let cell = build_cell(
                 cell,
                 widths[column_index],
                 right_align_first_column && column_index == 0,
@@ -565,10 +601,20 @@ fn build_row<'a>(
                 is_row_selected,
                 is_edited,
                 theme,
-            )
+            );
+
+            if is_deleted {
+                cell.style(Style::new().bg(theme.red))
+            } else {
+                cell
+            }
         });
 
-    Row::new(cells)
+    if is_deleted {
+        Row::new(cells).style(Style::new().bg(theme.red))
+    } else {
+        Row::new(cells)
+    }
 }
 
 fn build_header_cell<'a>(

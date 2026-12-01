@@ -44,6 +44,11 @@ pub struct RowUpdate {
 }
 
 #[derive(Debug, Clone)]
+pub struct RowDeletion {
+    pub primary_key: Vec<(String, GridCell)>,
+}
+
+#[derive(Debug, Clone)]
 pub enum GridCell {
     Error(String),
     Any(Option<String>),
@@ -209,9 +214,14 @@ impl DatabaseConnection {
         }
     }
 
-    pub async fn update(&self, table_name: &str, updates: Vec<RowUpdate>) -> Result<(), String> {
+    pub async fn update(
+        &self,
+        table_name: &str,
+        updates: Vec<RowUpdate>,
+        deletions: Vec<RowDeletion>,
+    ) -> Result<(), String> {
         match self {
-            DatabaseConnection::Sqlite(c) => c.update(table_name, updates).await,
+            DatabaseConnection::Sqlite(c) => c.update(table_name, updates, deletions).await,
         }
     }
 
@@ -241,7 +251,12 @@ pub trait Backend {
 
     async fn tables(&self) -> Result<Vec<String>, String>;
 
-    async fn update(&self, table_name: &str, updates: Vec<RowUpdate>) -> Result<(), String>;
+    async fn update(
+        &self,
+        table_name: &str,
+        updates: Vec<RowUpdate>,
+        deletions: Vec<RowDeletion>,
+    ) -> Result<(), String>;
 
     async fn schema_for_table(&self, table_name: &str) -> Result<SchemaResult, String>;
 

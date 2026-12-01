@@ -2,7 +2,9 @@ use crossterm::event::{KeyCode, KeyEvent};
 
 use crate::{
     app::ConnectionKey,
-    database::{DatabaseConnection, QueryResult, QuerySorting, RowUpdate, SchemaResult},
+    database::{
+        DatabaseConnection, QueryResult, QuerySorting, RowDeletion, RowUpdate, SchemaResult,
+    },
     layout::{dialogs::message_dialog::MessageKind, main_view::TabId},
 };
 
@@ -116,7 +118,7 @@ pub enum Action {
     RunRawQuery(String),
     Filter(String),
     Sort(Option<QuerySorting>),
-    ApplyUpdates(Vec<RowUpdate>),
+    ApplyUpdates(Vec<RowUpdate>, Vec<RowDeletion>),
 
     // Dialogs
     SubmitDialog,

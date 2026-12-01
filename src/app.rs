@@ -606,7 +606,7 @@ impl App {
                     let _ = tx.send(action);
                 });
             }
-            Action::ApplyUpdates(updates) => {
+            Action::ApplyUpdates(updates, deletions) => {
                 let Some(connection_key) = self.active_main_view_key.as_ref() else {
                     return;
                 };
@@ -630,7 +630,10 @@ impl App {
                 let tx = self.action_tx.clone();
                 let connection_key = connection_key.clone();
                 tokio::spawn(async move {
-                    let action = match connection.update(table_name.as_str(), updates).await {
+                    let action = match connection
+                        .update(table_name.as_str(), updates, deletions)
+                        .await
+                    {
                         Ok(_) => Action::Db(tab_id, connection_key, DbEvent::Updated),
                         Err(message) => {
                             Action::Db(tab_id, connection_key, DbEvent::UpdateFailed(message))

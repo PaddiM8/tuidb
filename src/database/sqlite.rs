@@ -1,8 +1,8 @@
 use crate::{
     config::SqliteConnectionDetails,
     database::{
-        Backend, DatabaseSchemaRow, GridCell, QueryOptions, QueryResult, QuerySorting, RowUpdate,
-        SchemaResult,
+        Backend, DatabaseSchemaRow, GridCell, QueryOptions, QueryResult, QuerySorting, RowDeletion,
+        RowUpdate, SchemaResult,
     },
 };
 
@@ -128,7 +128,12 @@ impl Backend for SqliteConnection {
         .map_err(|e| e.to_string())
     }
 
-    async fn update(&self, table_name: &str, updates: Vec<RowUpdate>) -> Result<(), String> {
+    async fn update(
+        &self,
+        table_name: &str,
+        updates: Vec<RowUpdate>,
+        deletions: Vec<RowDeletion>,
+    ) -> Result<(), String> {
         let mut tx = self.pool.begin().await.map_err(|e| e.to_string())?;
         for row_update in updates {
             let set_clauses: Vec<String> = row_update
@@ -156,6 +161,29 @@ impl Backend for SqliteConnection {
                 query = bind_sql_value(value, query);
             }
             for (_, value) in &row_update.primary_key {
+                query = bind_sql_value(value, query);
+            }
+
+            query.execute(&mut *tx).await.map_err(|e| e.to_string())?;
+        }
+
+        for row_deletion in deletions {
+            let where_clauses: Vec<String> = row_deletion
+                .primary_key
+                .iter()
+                .map(|(column_name, _)| {
+                    format!("{}.{} = ?", enquote(table_name), enquote(&column_name))
+                })
+                .collect();
+
+            let sql = format!(
+                "DELETE FROM {} WHERE {}",
+                enquote(table_name),
+                where_clauses.join(" AND ")
+            );
+
+            let mut query = sqlx::query(AssertSqlSafe(sql));
+            for (_, value) in &row_deletion.primary_key {
                 query = bind_sql_value(value, query);
             }
 
