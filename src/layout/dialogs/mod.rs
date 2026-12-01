@@ -5,6 +5,7 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use crate::layout::{Action, CommandKind, main_view::TabId};
 
 pub mod find_dialog;
+pub mod message_dialog;
 
 #[derive(Clone)]
 pub struct TabDialogEntry {

@@ -16,7 +16,9 @@ use tui_input::{Input, backend::crossterm::EventHandler};
 
 use crate::{
     keymap::Keymap,
-    layout::{Action, Command, CommandKind, components::Component, dialogs::build_dialog_action},
+    layout::{
+        Action, Command, CommandKind, Mode, components::Component, dialogs::build_dialog_action,
+    },
     theme::Theme,
 };
 
@@ -160,7 +162,7 @@ impl<T: Display + Clone> Component for FindDialog<T> {
 
     fn handle_key(&mut self, event: KeyEvent) -> Vec<Action> {
         self.keymap
-            .resolve_event(event)
+            .resolve_event_with_mode(event, Mode::Insert)
             .into_iter()
             .filter_map(|c| self.handle_command(c))
             .flatten()

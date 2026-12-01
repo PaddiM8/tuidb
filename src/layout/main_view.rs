@@ -16,10 +16,10 @@ use thousands::Separable;
 
 use crate::{
     config::{ConnectionColor, ConnectionEntry, KeymapSet},
-    database::{GridCell, QueryOptions, QueryResult, QuerySorting, QueryStatus},
+    database::{QueryOptions, QueryResult, QuerySorting, QueryStatus, SchemaResult},
     keymap::Keymap,
     layout::{
-        Action, Command, CommandKind, Mode, View,
+        Action, Command, CommandKind, DbResult, Mode, View,
         components::{
             Component,
             command_bar::CommandBar,
@@ -55,8 +55,6 @@ pub struct QueryTab {
     name: Option<String>,
     query_editor: QueryEditor,
     grid: DataGrid,
-    table_header: Vec<String>,
-    table_rows: Vec<Vec<GridCell>>,
 }
 
 pub struct FilterTab {
@@ -65,8 +63,6 @@ pub struct FilterTab {
     query_options: QueryOptions,
     filter_bar: FilterBar,
     grid: DataGrid,
-    table_header: Vec<String>,
-    table_rows: Vec<Vec<GridCell>>,
 }
 
 impl Tab {
@@ -112,6 +108,13 @@ impl Tab {
         }
     }
 
+    fn grid(&self) -> &DataGrid {
+        match self {
+            Tab::Query(tab) => &tab.grid,
+            Tab::Filter(tab) => &tab.grid,
+        }
+    }
+
     fn grid_mut(&mut self) -> &mut DataGrid {
         match self {
             Tab::Query(tab) => &mut tab.grid,
@@ -124,9 +127,7 @@ impl Tab {
             id: id,
             name: None,
             query_editor: QueryEditor::new(Keymap::build_editor(&keymap_set.editor)),
-            grid: DataGrid::new(Keymap::build_selection(&keymap_set.selection)),
-            table_header: Vec::new(),
-            table_rows: Vec::new(),
+            grid: DataGrid::new(Keymap::build_selection(&keymap_set.selection), false),
         })
     }
 
@@ -139,9 +140,7 @@ impl Tab {
                 sorting: None,
             },
             filter_bar: FilterBar::new(Keymap::build_editor(&keymap_set.editor)),
-            grid: DataGrid::new(Keymap::build_selection(&keymap_set.selection)),
-            table_header: Vec::new(),
-            table_rows: Vec::new(),
+            grid: DataGrid::new(Keymap::build_grid(&keymap_set.grid), true),
         })
     }
 }
@@ -235,8 +234,8 @@ impl MainView {
 
     pub fn columns(&self) -> &[String] {
         match self.tabs().last() {
-            Some(Tab::Filter(filter_tab)) => &filter_tab.table_header,
-            Some(Tab::Query(query_tab)) => &query_tab.table_header,
+            Some(Tab::Filter(filter_tab)) => &filter_tab.grid.header(),
+            Some(Tab::Query(query_tab)) => &query_tab.grid.header(),
             None => &[],
         }
     }
@@ -294,19 +293,47 @@ impl MainView {
         }
     }
 
-    pub fn load_result(&mut self, tab_id: TabId, result: QueryResult) {
+    pub fn clear_updates(&mut self, tab_id: TabId) {
         let Some(tab) = self.tabs.iter_mut().find(|t| t.tab_id() == tab_id) else {
             return;
         };
 
         match tab {
             Tab::Query(query_tab) => {
-                query_tab.table_header = result.header;
-                query_tab.table_rows = result.rows;
+                query_tab.grid.clear_updates();
             }
             Tab::Filter(filter_tab) => {
-                filter_tab.table_header = result.header;
-                filter_tab.table_rows = result.rows;
+                filter_tab.grid.clear_updates();
+            }
+        }
+    }
+
+    pub fn load_result(
+        &mut self,
+        tab_id: TabId,
+        result: QueryResult,
+        schema: DbResult<SchemaResult>,
+    ) {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.tab_id() == tab_id) else {
+            return;
+        };
+
+        let primary_key = match schema {
+            DbResult::NewData(schema) => DbResult::NewData(schema.primary_key),
+            DbResult::KeepExistingData => DbResult::KeepExistingData,
+            DbResult::NoData => DbResult::NoData,
+        };
+
+        match tab {
+            Tab::Query(query_tab) => {
+                query_tab
+                    .grid
+                    .set_content(result.header, result.rows, primary_key);
+            }
+            Tab::Filter(filter_tab) => {
+                filter_tab
+                    .grid
+                    .set_content(result.header, result.rows, primary_key);
             }
         }
 
@@ -367,7 +394,11 @@ impl MainView {
                     Mode::Normal
                 }
             }
-            MainPane::Grid => Mode::Normal,
+            MainPane::Grid => self
+                .tabs
+                .last()
+                .map(|t| t.grid())
+                .map_or(Mode::Normal, |grid| grid.mode()),
         }
     }
 
@@ -403,7 +434,7 @@ impl MainView {
         let [sidebar_area, main_area] =
             Layout::horizontal([Constraint::Length(24), Constraint::Fill(1)]).areas(content_area);
         let [table_list_area, tab_list_area] =
-            Layout::vertical([Constraint::Fill(1), Constraint::Max(24)]).areas(sidebar_area);
+            Layout::vertical([Constraint::Min(8), Constraint::Max(18)]).areas(sidebar_area);
 
         let editor_area_height = if self.active_query_editor().is_some() {
             12
@@ -457,7 +488,16 @@ impl MainView {
         theme: &Theme,
         connection: &ConnectionEntry,
     ) {
-        let row_count_text = if let Some(row_count) = self.reported_row_count {
+        let update_count = self
+            .tabs
+            .last()
+            .map(|t| t.grid())
+            .map(|grid| grid.update_count());
+        let count_text = if let Some(update_count) = update_count
+            && update_count > 0
+        {
+            format!("{} updates", update_count.separate_with_spaces())
+        } else if let Some(row_count) = self.reported_row_count {
             format!("{} rows", row_count.separate_with_spaces())
         } else {
             String::new()
@@ -467,21 +507,13 @@ impl MainView {
             Constraint::Length(8),
             Constraint::Max(connection.name.len().min(32) as u16),
             Constraint::Fill(1),
-            Constraint::Max(row_count_text.len().min(32) as u16),
+            Constraint::Max(count_text.len().min(32) as u16),
         ])
         .spacing(1)
         .areas(status_bar_area);
 
         // Mode
-        let mode = if let Some(query_editor) = self.active_query_editor() {
-            query_editor.mode()
-        } else if let Some(filter_bar) = self.active_filter_bar() {
-            filter_bar.mode()
-        } else {
-            Mode::Normal
-        };
-
-        let mode_widget = match mode {
+        let mode_widget = match self.mode() {
             Mode::Normal => Paragraph::new::<&str>(" NORMAL ").bg(theme.cyan),
             Mode::Insert => Paragraph::new::<&str>(" INSERT ").bg(theme.green),
             Mode::Visual => Paragraph::new::<&str>(" VISUAL ").bg(theme.red),
@@ -501,8 +533,8 @@ impl MainView {
             frame.render_widget(status, status_area);
         };
 
-        // Row count
-        let row_count_widget = Paragraph::new::<&str>(&row_count_text).right_aligned();
+        // Row/update count
+        let row_count_widget = Paragraph::new::<&str>(&count_text).right_aligned();
         frame.render_widget(row_count_widget, row_count_area);
     }
 
@@ -558,21 +590,13 @@ impl MainView {
                 let grid_block =
                     self.get_block_for_id(&title, MainPane::Grid, theme, connection_color);
 
-                let (grid, header, rows) = match self.tabs.last_mut() {
-                    Some(Tab::Query(query_tab)) => (
-                        &mut query_tab.grid,
-                        &query_tab.table_header,
-                        &query_tab.table_rows,
-                    ),
-                    Some(Tab::Filter(filter_tab)) => (
-                        &mut filter_tab.grid,
-                        &filter_tab.table_header,
-                        &filter_tab.table_rows,
-                    ),
+                let grid = match self.tabs.last_mut() {
+                    Some(Tab::Query(query_tab)) => &mut query_tab.grid,
+                    Some(Tab::Filter(filter_tab)) => &mut filter_tab.grid,
                     None => return,
                 };
 
-                grid.render(frame, theme, area, grid_block, &header, &rows);
+                grid.render(frame, theme, area, grid_block);
             }
         }
     }

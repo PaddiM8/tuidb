@@ -39,6 +39,7 @@ impl Config {
 pub struct KeymapSet {
     pub global: Vec<KeybindConfigEntry>,
     pub selection: Vec<KeybindConfigEntry>,
+    pub grid: Vec<KeybindConfigEntry>,
     pub dialog: Vec<KeybindConfigEntry>,
     pub find_dialog: Vec<KeybindConfigEntry>,
     pub editor: Vec<KeybindConfigEntry>,
@@ -50,6 +51,7 @@ impl Default for KeymapSet {
         KeymapSet {
             global: Vec::new(),
             selection: Vec::new(),
+            grid: Vec::new(),
             dialog: Vec::new(),
             find_dialog: Vec::new(),
             editor: Vec::new(),

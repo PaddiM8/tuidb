@@ -12,9 +12,13 @@ use crate::{
     layout::{
         Action, Command,
         CommandKind::{self},
-        DbEvent, View,
+        DbEvent, DbResult, View,
         components::{Component, query_editor::QueryEditor},
-        dialogs::{TabDialogEntry, find_dialog::FindDialog},
+        dialogs::{
+            TabDialogEntry,
+            find_dialog::FindDialog,
+            message_dialog::{MessageDialog, MessageKind},
+        },
         main_view::{MainView, TabId},
         start_view::StartView,
     },
@@ -27,9 +31,10 @@ enum ActiveView {
     Main,
 }
 
-#[derive(Copy, Clone, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 enum ActiveDialog {
     None,
+    Message(String, String, MessageKind),
     Connections,
     Tabs,
     Tables,
@@ -53,6 +58,7 @@ pub struct App {
     connections: HashMap<ConnectionKey, DatabaseConnection>,
     active_main_view_key: Option<ConnectionKey>,
     start_view: StartView,
+    message_dialog: MessageDialog,
     connections_dialog: FindDialog<String>,
     tab_dialog: FindDialog<TabDialogEntry>,
     table_dialog: FindDialog<String>,
@@ -62,6 +68,7 @@ pub struct App {
 impl App {
     pub fn new(config: Config, theme: Theme, action_tx: UnboundedSender<Action>) -> Self {
         let keymap = Keymap::build_global(&config.keymap.global);
+        let message_keymap = Keymap::build_dialog(&config.keymap.dialog);
         let connections_keymap = Keymap::build_find_dialog(&config.keymap.find_dialog);
         let tab_keymap = Keymap::build_find_dialog(&config.keymap.find_dialog);
         let table_keymap = Keymap::build_find_dialog(&config.keymap.find_dialog);
@@ -81,6 +88,7 @@ impl App {
             start_view: StartView::new(),
             active_view: ActiveView::Start,
             active_dialog: ActiveDialog::Connections,
+            message_dialog: MessageDialog::new(message_keymap),
             connections_dialog: FindDialog::new(String::from("Connections"), connections_keymap),
             tab_dialog: FindDialog::new(String::from("Tabs"), tab_keymap),
             table_dialog: FindDialog::new(String::from("Tables"), table_keymap),
@@ -99,7 +107,9 @@ impl App {
             self.wait_for_next_key_handle = None;
         }
 
-        let actions = if let ActiveDialog::Connections = self.active_dialog {
+        let actions = if let ActiveDialog::Message(_, _, _) = self.active_dialog {
+            self.message_dialog.handle_key(event)
+        } else if let ActiveDialog::Connections = self.active_dialog {
             self.connections_dialog.handle_key(event)
         } else if let ActiveDialog::Tabs = self.active_dialog {
             self.tab_dialog.handle_key(event)
@@ -135,7 +145,9 @@ impl App {
     }
 
     pub fn handle_command(&mut self, command: Command) {
-        let actions = if let ActiveDialog::Connections = self.active_dialog {
+        let actions = if let ActiveDialog::Message(_, _, _) = self.active_dialog {
+            self.message_dialog.handle_command(command.clone())
+        } else if let ActiveDialog::Connections = self.active_dialog {
             self.connections_dialog.handle_command(command.clone())
         } else if let ActiveDialog::Tabs = self.active_dialog {
             self.tab_dialog.handle_command(command.clone())
@@ -207,7 +219,18 @@ impl App {
             }
         }
 
-        match self.active_dialog {
+        match &self.active_dialog {
+            ActiveDialog::Message(title, message, kind) => {
+                self.message_dialog.render(
+                    frame,
+                    &self.theme,
+                    frame.area(),
+                    Block::bordered().border_style(self.theme.border_selected),
+                    title,
+                    message,
+                    *kind,
+                );
+            }
             ActiveDialog::Connections => {
                 let entries: Vec<&String> =
                     self.config.connections.iter().map(|c| &c.name).collect();
@@ -325,6 +348,9 @@ impl App {
             Action::SubmitDialog => {
                 self.handle_dialog_submit();
             }
+            Action::OpenMessageDialog(title, message, kind) => {
+                self.set_dialog(ActiveDialog::Message(title, message, kind))
+            }
             Action::OpenConnectionsDialog => {
                 self.connections_dialog.reset();
                 self.set_dialog(ActiveDialog::Connections)
@@ -384,6 +410,22 @@ impl App {
                 self.handle_db_event(tab_id, connection_key, db_event)
             }
             Action::Quit => self.should_quit = true,
+            Action::RefreshTable => {
+                let Some(connection_key) = self.active_main_view_key.as_ref() else {
+                    return;
+                };
+
+                let Some(table_name) = self
+                    .main_views
+                    .get_mut(&connection_key)
+                    .and_then(|v| v.table_name())
+                    .cloned()
+                else {
+                    return;
+                };
+
+                self.handle_action(Action::OpenTable(table_name));
+            }
             Action::OpenTable(table_name) => {
                 let Some(connection_key) = self.active_main_view_key.as_ref() else {
                     return;
@@ -407,8 +449,14 @@ impl App {
                         sorting: None,
                     };
 
+                    let schema = connection
+                        .schema_for_table(&table_name)
+                        .await
+                        .map_or(DbResult::NoData, |s| DbResult::NewData(s));
                     let action = match connection.query(&table_name, &options).await {
-                        Ok(result) => Action::Db(tab_id, connection_key, DbEvent::Queried(result)),
+                        Ok(result) => {
+                            Action::Db(tab_id, connection_key, DbEvent::Queried(result, schema))
+                        }
                         Err(message) => {
                             Action::Db(tab_id, connection_key, DbEvent::QueryFailed(message))
                         }
@@ -448,7 +496,11 @@ impl App {
                 let connection_key = connection_key.clone();
                 tokio::spawn(async move {
                     let action = match connection.query_raw(&query).await {
-                        Ok(result) => Action::Db(tab_id, connection_key, DbEvent::Queried(result)),
+                        Ok(result) => Action::Db(
+                            tab_id,
+                            connection_key,
+                            DbEvent::Queried(result, DbResult::NoData),
+                        ),
                         Err(message) => {
                             Action::Db(tab_id, connection_key, DbEvent::QueryFailed(message))
                         }
@@ -490,7 +542,11 @@ impl App {
                 let options = options.clone();
                 tokio::spawn(async move {
                     let action = match connection.query(table_name.as_str(), &options).await {
-                        Ok(result) => Action::Db(tab_id, connection_key, DbEvent::Queried(result)),
+                        Ok(result) => Action::Db(
+                            tab_id,
+                            connection_key,
+                            DbEvent::Queried(result, DbResult::KeepExistingData),
+                        ),
                         Err(message) => {
                             Action::Db(tab_id, connection_key, DbEvent::QueryFailed(message))
                         }
@@ -508,8 +564,51 @@ impl App {
                     return;
                 };
 
+                let Some(table_name) = main_view.table_name().cloned() else {
+                    return;
+                };
+
+                let Some(tab_id) = main_view.active_tab_id() else {
+                    return;
+                };
+
+                let Some(connection) = self.connections.get(&connection_key).cloned() else {
+                    return;
+                };
+
                 main_view.set_query_status(Some(QueryStatus::Loading));
                 main_view.set_sorting(sorting);
+
+                let tx = self.action_tx.clone();
+                let connection_key = connection_key.clone();
+                let Some(options) = main_view.query_options().clone() else {
+                    return;
+                };
+
+                let options = options.clone();
+                tokio::spawn(async move {
+                    let action = match connection.query(table_name.as_str(), &options).await {
+                        Ok(result) => Action::Db(
+                            tab_id,
+                            connection_key,
+                            DbEvent::Queried(result, DbResult::KeepExistingData),
+                        ),
+                        Err(message) => {
+                            Action::Db(tab_id, connection_key, DbEvent::QueryFailed(message))
+                        }
+                    };
+
+                    let _ = tx.send(action);
+                });
+            }
+            Action::ApplyUpdates(updates) => {
+                let Some(connection_key) = self.active_main_view_key.as_ref() else {
+                    return;
+                };
+
+                let Some(main_view) = self.main_views.get_mut(&connection_key) else {
+                    return;
+                };
 
                 let Some(table_name) = main_view.table_name().cloned() else {
                     return;
@@ -525,16 +624,11 @@ impl App {
 
                 let tx = self.action_tx.clone();
                 let connection_key = connection_key.clone();
-                let Some(options) = main_view.query_options().clone() else {
-                    return;
-                };
-
-                let options = options.clone();
                 tokio::spawn(async move {
-                    let action = match connection.query(table_name.as_str(), &options).await {
-                        Ok(result) => Action::Db(tab_id, connection_key, DbEvent::Queried(result)),
+                    let action = match connection.update(table_name.as_str(), updates).await {
+                        Ok(_) => Action::Db(tab_id, connection_key, DbEvent::Updated),
                         Err(message) => {
-                            Action::Db(tab_id, connection_key, DbEvent::QueryFailed(message))
+                            Action::Db(tab_id, connection_key, DbEvent::UpdateFailed(message))
                         }
                     };
 
@@ -572,12 +666,20 @@ impl App {
                 main_view.set_query_status(Some(QueryStatus::ConnectionError(message)))
             }
             DbEvent::Tables(tables) => main_view.set_tables(tables),
-            DbEvent::Queried(query_result) => {
+            DbEvent::Queried(query_result, schema_result) => {
                 main_view.set_query_status(None);
-                main_view.load_result(tab_id, query_result);
+                main_view.load_result(tab_id, query_result, schema_result);
             }
+            DbEvent::Updated => {}
             DbEvent::QueryFailed(message) => {
                 main_view.set_query_status(Some(QueryStatus::QueryError(message)))
+            }
+            DbEvent::UpdateFailed(message) => {
+                self.set_dialog(ActiveDialog::Message(
+                    String::from("Error"),
+                    message,
+                    MessageKind::Error,
+                ));
             }
         }
     }
@@ -585,6 +687,7 @@ impl App {
     fn handle_dialog_submit(&mut self) {
         let action = match self.active_dialog {
             ActiveDialog::None => None,
+            ActiveDialog::Message(_, _, _) => None,
             ActiveDialog::Connections => self
                 .connections_dialog
                 .selected_value()

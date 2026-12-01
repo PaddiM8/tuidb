@@ -1,22 +1,36 @@
-use crossterm::event::KeyEvent;
+use std::collections::HashMap;
+
+use crossterm::event::{KeyCode, KeyEvent};
+use edtui::{EditorEventHandler, EditorMode, EditorState, EditorTheme, EditorView};
 use ratatui::{
     Frame,
-    layout::{Constraint, Rect},
+    layout::{Constraint, Offset, Rect, Size},
     style::Stylize,
     text::Text,
-    widgets::{Block, Paragraph, Wrap},
+    widgets::{Block, Clear, Paragraph, Wrap},
 };
 use ratatui_table::{Cell, Row, Table, TableState};
 
 use crate::{
-    database::{GridCell, QuerySorting, QueryStatus},
+    database::{GridCell, QuerySorting, QueryStatus, RowUpdate},
     keymap::Keymap,
-    layout::{Action, Command, CommandKind, components::Component},
+    layout::{
+        Action, Command, CommandKind, DbResult, Mode,
+        components::{Component, build_edtui_key_handler},
+        dialogs::message_dialog::MessageKind,
+    },
     theme::Theme,
 };
 
 pub struct DataGrid {
+    header: Vec<String>,
+    rows: Vec<Vec<GridCell>>,
+    primary_key: Option<Vec<String>>,
+    is_editable: bool,
+    edited_cells: HashMap<(i32, i32), GridCell>,
     state: TableState,
+    input: Option<EditorState>,
+    input_events: EditorEventHandler,
     status: Option<QueryStatus>,
     keymap: Keymap,
     sorting: Option<QuerySorting>,
@@ -30,9 +44,19 @@ pub struct DataGrid {
 }
 
 impl DataGrid {
-    pub fn new(keymap: Keymap) -> Self {
+    pub fn new(keymap: Keymap, is_editable: bool) -> Self {
+        let key_handler = build_edtui_key_handler();
+        let event_handler = EditorEventHandler::new(key_handler);
+
         Self {
+            header: Vec::new(),
+            rows: Vec::new(),
+            primary_key: None,
+            is_editable: is_editable,
+            edited_cells: HashMap::new(),
             state: TableState::default(),
+            input: None,
+            input_events: event_handler,
             status: None,
             keymap: keymap,
             sorting: None,
@@ -46,6 +70,31 @@ impl DataGrid {
         }
     }
 
+    pub fn header(&self) -> &Vec<String> {
+        &self.header
+    }
+
+    pub fn clear_updates(&mut self) {
+        self.edited_cells = HashMap::new();
+    }
+
+    pub fn set_content(
+        &mut self,
+        header: Vec<String>,
+        rows: Vec<Vec<GridCell>>,
+        primary_key: DbResult<Vec<String>>,
+    ) {
+        self.header = header;
+        self.rows = rows;
+        self.edited_cells = HashMap::new();
+
+        match primary_key {
+            DbResult::NewData(primary_key) => self.primary_key = Some(primary_key),
+            DbResult::KeepExistingData => (),
+            DbResult::NoData => self.primary_key = None,
+        };
+    }
+
     pub fn clear_selection(&mut self) {
         self.horizontal_scroll = 0;
         self.state.select(None);
@@ -56,19 +105,25 @@ impl DataGrid {
         self.state.select_column(Some(index));
     }
 
-    pub fn render(
-        &mut self,
-        frame: &mut Frame,
-        theme: &Theme,
-        area: Rect,
-        block: Block,
-        header: &Vec<String>,
-        items: &Vec<Vec<GridCell>>,
-    ) {
+    pub fn update_count(&self) -> usize {
+        self.edited_cells.len()
+    }
+
+    pub fn mode(&self) -> Mode {
+        match self.input.as_ref().map(|editor| editor.mode) {
+            Some(EditorMode::Normal) => Mode::Normal,
+            Some(EditorMode::Insert) => Mode::Insert,
+            Some(EditorMode::Search) => Mode::Search,
+            Some(EditorMode::Visual) => Mode::Visual,
+            None => Mode::Normal,
+        }
+    }
+
+    pub fn render(&mut self, frame: &mut Frame, theme: &Theme, area: Rect, block: Block) {
         self.rendered_width = block.inner(area).width;
         self.rendered_height = block.inner(area).height;
-        self.total_column_count = header.len();
-        self.row_count = items.len();
+        self.total_column_count = self.header.len();
+        self.row_count = self.rows.len();
 
         match &self.status {
             Some(QueryStatus::ConnectionError(message) | QueryStatus::QueryError(message)) => {
@@ -101,19 +156,19 @@ impl DataGrid {
             columns_to_show += 1;
         }
 
-        if columns_to_show as usize > header.len() {
-            columns_to_show = header.len() as u16;
+        if columns_to_show as usize > self.header.len() {
+            columns_to_show = self.header.len() as u16;
             edge_column_width = COLUMN_WIDTH;
         }
 
         // If the areas width as increased, scroll to the left to show more columns if relevant
-        if header.len().saturating_sub(self.horizontal_scroll) < columns_to_show as usize {
-            self.horizontal_scroll = header.len().saturating_sub(columns_to_show as usize);
+        if self.header.len().saturating_sub(self.horizontal_scroll) < columns_to_show as usize {
+            self.horizontal_scroll = self.header.len().saturating_sub(columns_to_show as usize);
         }
 
         self.visible_column_count = columns_to_show as usize;
-        if header.len().saturating_sub(self.horizontal_scroll) < columns_to_show as usize {
-            self.visible_column_count = header.len().saturating_sub(self.horizontal_scroll);
+        if self.header.len().saturating_sub(self.horizontal_scroll) < columns_to_show as usize {
+            self.visible_column_count = self.header.len().saturating_sub(self.horizontal_scroll);
             edge_column_width = COLUMN_WIDTH;
         }
 
@@ -135,23 +190,33 @@ impl DataGrid {
             widths[self.visible_column_count - 1] = edge_column_width;
         }
 
-        let header_cells = header
+        let header_cells = self
+            .header
             .iter()
             .skip(self.horizontal_scroll)
             .take(self.visible_column_count)
             .enumerate()
             .map(|(i, c)| {
+                let is_primary_key = self
+                    .primary_key
+                    .as_ref()
+                    .map_or(false, |primary_key| primary_key.iter().any(|x| x == c));
                 build_header_cell(
                     c,
                     &self.sorting,
                     widths[i],
                     right_align_first_column && i == 0,
+                    is_primary_key,
                 )
             });
         let constraints = widths.iter().map(|w| Constraint::Length(*w));
-        let table = Table::lazy_rows(items.len(), constraints, |i| {
+        let inner_block = block.inner(area);
+        let selected_cell = self.state.selected_cell();
+        let table = Table::lazy_rows(self.rows.len(), constraints, |i| {
             build_row(
-                items,
+                &self.rows,
+                selected_cell,
+                &self.edited_cells,
                 i,
                 self.horizontal_scroll,
                 self.visible_column_count,
@@ -161,16 +226,41 @@ impl DataGrid {
             )
         })
         .header(Row::new(header_cells).bold())
-        .row_highlight_style(theme.item_selected_secondary)
-        .column_highlight_style(theme.item_selected_secondary)
-        .cell_highlight_style(theme.item_selected)
         .block(block);
-
         frame.render_stateful_widget(table, area, &mut self.state);
 
-        self.selected_column_name = header
+        self.selected_column_name = self
+            .header
             .get(self.horizontal_scroll + self.state.selected_column().unwrap_or(0))
             .cloned();
+
+        // Render input field
+        let Some(selected_cell) = self.state.selected_cell() else {
+            return;
+        };
+
+        // Find the offset of the selected cell
+        let offset_x = selected_cell.1.saturating_sub(self.horizontal_scroll);
+        let offset_y = selected_cell.0.saturating_sub(self.state.offset());
+
+        let mut x = 0;
+        let y = offset_y + 1;
+        for i in 0..offset_x {
+            x += widths[i] + 1;
+        }
+
+        let input_area = inner_block
+            .offset(Offset::new(x as i32, y as i32))
+            .resize(Size::new(widths[offset_x], 1));
+
+        if let Some(input) = &mut self.input {
+            let theme = EditorTheme::default()
+                .base(theme.item_editing)
+                .hide_status_line();
+            let view = EditorView::new(input).theme(theme).single_line(true);
+            frame.render_widget(Clear, input_area);
+            frame.render_widget(view, input_area);
+        }
     }
 
     pub fn set_status(&mut self, status: Option<QueryStatus>) {
@@ -185,6 +275,10 @@ impl DataGrid {
         } else {
             self.state.select_previous_column();
         }
+
+        if self.state.selected().is_none() {
+            self.state.select_next();
+        }
     }
 
     fn focus_right(&mut self) {
@@ -196,6 +290,10 @@ impl DataGrid {
         } else {
             self.state.select_next_column();
         }
+
+        if self.state.selected().is_none() {
+            self.state.select_next();
+        }
     }
 }
 
@@ -203,6 +301,47 @@ impl Component for DataGrid {
     type Output = Action;
 
     fn handle_key(&mut self, event: KeyEvent) -> Vec<Action> {
+        if self.input.is_some() {
+            if event.code == KeyCode::Enter
+                && let Some(input) = self.input.take()
+                && let Some(selected_cell) = self.state.selected_cell()
+            {
+                let existing_cell = self
+                    .rows
+                    .get(selected_cell.0)
+                    .and_then(|row| row.get(selected_cell.1));
+                let new_value = &input.lines.to_string();
+
+                // If the value is the same, don't mark it as edited
+                let selection = (selected_cell.0 as i32, selected_cell.1 as i32);
+                if existing_cell
+                    .and_then(|c| c.text())
+                    .map_or(false, |x| &x == new_value)
+                {
+                    self.edited_cells.remove(&selection);
+
+                    return Vec::new();
+                }
+
+                let new_cell = existing_cell.map(|cell| cell.with_value(Some(&new_value)));
+                match new_cell {
+                    Some(Ok(new_cell)) => {
+                        self.edited_cells.insert(selection, new_cell);
+                    }
+                    // TODO: Handle Some(Err(_))
+                    _ => (),
+                }
+
+                return Vec::new();
+            }
+
+            self.input
+                .as_mut()
+                .map(|input| self.input_events.on_key_event(event, input));
+
+            return Vec::new();
+        }
+
         self.keymap
             .resolve_event(event)
             .into_iter()
@@ -214,6 +353,87 @@ impl Component for DataGrid {
     fn handle_command(&mut self, command: Command) -> Option<Vec<Action>> {
         let mut actions = Vec::new();
         match command.kind {
+            CommandKind::EditCell => {
+                if !self.is_editable {
+                    return Some(actions);
+                }
+
+                if let Some(selected_cell) = self.state.selected_cell() {
+                    let mut selected_value = self
+                        .rows
+                        .get(selected_cell.0)
+                        .and_then(|row| row.get(selected_cell.1))
+                        .and_then(|cell| cell.text())
+                        .unwrap_or(String::new());
+
+                    if let Some(edited_cell) = self
+                        .edited_cells
+                        .get(&(selected_cell.0 as i32, selected_cell.1 as i32))
+                    {
+                        selected_value = edited_cell.text().unwrap_or(String::new());
+                    }
+
+                    let mut editor_state = EditorState::new(selected_value.into());
+                    editor_state.mode = edtui::EditorMode::Insert;
+                    editor_state.execute(edtui::actions::MoveToEndOfLine());
+
+                    self.input = Some(editor_state)
+                }
+            }
+            CommandKind::ApplyUpdates => {
+                let mut edited_by_row: HashMap<i32, Vec<(i32, GridCell)>> = HashMap::new();
+                for (position, edited_cell) in &mut self.edited_cells {
+                    edited_by_row
+                        .entry(position.0)
+                        .or_default()
+                        .push((position.1, edited_cell.clone()));
+                }
+
+                let Some(primary_key) = &self.primary_key else {
+                    return Some(vec![Action::OpenMessageDialog(
+                        String::from("Error"),
+                        String::from("Cannot update a table with no primary key."),
+                        MessageKind::Error,
+                    )]);
+                };
+
+                let primary_key_indices: Vec<usize> = primary_key
+                    .iter()
+                    .filter_map(|name| {
+                        self.header
+                            .iter()
+                            .position(|s| s == name)
+                            .map(|i| i as usize)
+                    })
+                    .collect();
+                let mut updates = Vec::new();
+                for (row_index, items) in edited_by_row {
+                    let update = RowUpdate {
+                        column_values: items
+                            .iter()
+                            .filter_map(|item| {
+                                self.header
+                                    .get(item.0 as usize)
+                                    .map(|column_name| (column_name.clone(), item.1.clone()))
+                            })
+                            .collect(),
+                        primary_key: primary_key_indices
+                            .iter()
+                            .map(|i| {
+                                (
+                                    primary_key[*i].clone(),
+                                    self.rows[row_index as usize][*i].clone(),
+                                )
+                            })
+                            .collect(),
+                    };
+
+                    updates.push(update);
+                }
+
+                actions.push(Action::ApplyUpdates(updates));
+                actions.push(Action::RefreshTable);
+            }
             CommandKind::Left => {
                 for _ in 0..command.multiplier {
                     self.focus_left();
@@ -313,19 +533,40 @@ impl Component for DataGrid {
 
 fn build_row<'a>(
     items: &'a Vec<Vec<GridCell>>,
-    index: usize,
+    selected_cell: Option<(usize, usize)>,
+    edited_cells: &'a HashMap<(i32, i32), GridCell>,
+    row_index: usize,
     horizontal_scroll: usize,
     column_count: usize,
     widths: &'a [u16],
     right_align_first_column: bool,
     theme: &Theme,
 ) -> Row<'a> {
-    let cells = items[index]
+    let selected_x = selected_cell.map(|pair| pair.1);
+    let selected_y = selected_cell.map(|pair| pair.0);
+    let cells = items[row_index]
         .iter()
         .skip(horizontal_scroll)
         .take(column_count)
         .enumerate()
-        .map(|(i, c)| build_cell(c, widths[i], right_align_first_column && i == 0, theme));
+        .map(|(column_index, c)| {
+            let is_column_selected = selected_x.map_or(false, |x| x == column_index);
+            let is_row_selected = selected_y.map_or(false, |y| y == row_index);
+
+            let edited_cell = edited_cells.get(&(row_index as i32, column_index as i32));
+            let is_edited = edited_cell.is_some();
+            let cell = edited_cell.unwrap_or(c);
+
+            build_cell(
+                cell,
+                widths[column_index],
+                right_align_first_column && column_index == 0,
+                is_column_selected,
+                is_row_selected,
+                is_edited,
+                theme,
+            )
+        });
 
     Row::new(cells)
 }
@@ -335,11 +576,18 @@ fn build_header_cell<'a>(
     sorting: &Option<QuerySorting>,
     width: u16,
     is_cut_off_to_left: bool,
+    is_primary_key: bool,
 ) -> Cell<'a> {
+    let name = if is_primary_key {
+        format!("{}*", name)
+    } else {
+        name.to_string()
+    };
+
     let arrow = match sorting {
-        Some(QuerySorting::Ascending(column_name)) if column_name == name => " ▲",
-        Some(QuerySorting::Descending(column_name)) if column_name == name => " ▼",
-        _ => return build_aligned_cell(name, width, is_cut_off_to_left),
+        Some(QuerySorting::Ascending(column_name)) if column_name == &name => " ▲",
+        Some(QuerySorting::Descending(column_name)) if column_name == &name => " ▼",
+        _ => return build_aligned_cell(&name, width, is_cut_off_to_left),
     };
 
     let width = width.saturating_sub(2) as usize;
@@ -353,38 +601,51 @@ fn build_cell<'a>(
     cell: &'a GridCell,
     width: u16,
     is_cut_off_to_left: bool,
+    is_column_selected: bool,
+    is_row_selected: bool,
+    is_edited: bool,
     theme: &Theme,
 ) -> Cell<'a> {
     match cell {
         GridCell::Error(message) => {
             build_aligned_cell(message.as_str(), width, is_cut_off_to_left).fg(theme.red)
         }
-        GridCell::Null => build_aligned_cell("null", width, is_cut_off_to_left).fg(theme.gray),
-        GridCell::String(value) => build_aligned_cell(value.as_str(), width, is_cut_off_to_left),
-        GridCell::Bool(value) => {
-            if *value {
-                build_aligned_cell("true", width, is_cut_off_to_left)
+        _ => {
+            let built_cell = if let Some(text) = cell.text() {
+                build_aligned_cell(text.as_str(), width, is_cut_off_to_left)
             } else {
-                build_aligned_cell("false", width, is_cut_off_to_left)
-            }
-        }
-        GridCell::Integer(value) => {
-            build_aligned_cell(&value.to_string(), width, is_cut_off_to_left)
-        }
-        GridCell::Float(value) => build_aligned_cell(&value.to_string(), width, is_cut_off_to_left),
-        GridCell::BigNumber(value) => build_aligned_cell(value.as_str(), width, is_cut_off_to_left),
-        GridCell::Bytes(bytes) => {
-            const MAX: usize = 64;
-            let hex: String = bytes.iter().take(MAX).map(|b| format!("{b:02x}")).collect();
-            let formatted = if bytes.len() > MAX {
-                format!("0x{}... ({} B)", hex, bytes.len())
-            } else {
-                format!("0x{}", hex)
+                build_null_cell(width, is_cut_off_to_left, theme)
             };
 
-            build_aligned_cell(&formatted, width, is_cut_off_to_left)
+            match (is_column_selected, is_row_selected) {
+                (true, true) => {
+                    if is_edited {
+                        built_cell.style(theme.item_edited_selected)
+                    } else {
+                        built_cell.style(theme.item_selected)
+                    }
+                }
+                (true, false) | (false, true) => {
+                    if is_edited {
+                        built_cell.style(theme.item_edited_selected_secondary)
+                    } else {
+                        built_cell.style(theme.item_selected_secondary)
+                    }
+                }
+                (false, false) => {
+                    if is_edited {
+                        built_cell.style(theme.item_edited)
+                    } else {
+                        built_cell
+                    }
+                }
+            }
         }
     }
+}
+
+fn build_null_cell<'a>(width: u16, is_cut_off_to_left: bool, theme: &Theme) -> Cell<'a> {
+    build_aligned_cell("null", width, is_cut_off_to_left).fg(theme.gray)
 }
 
 fn build_aligned_cell(text: &str, width: u16, is_cut_off_to_left: bool) -> Cell<'static> {

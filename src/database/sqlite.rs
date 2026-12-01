@@ -1,13 +1,15 @@
 use crate::{
     config::SqliteConnectionDetails,
     database::{
-        Backend, DatabaseSchemaRow, GridCell, QueryOptions, QueryResult, QuerySorting, SchemaResult,
+        Backend, DatabaseSchemaRow, GridCell, QueryOptions, QueryResult, QuerySorting, RowUpdate,
+        SchemaResult,
     },
 };
 
 use sqlx::{
     AssertSqlSafe, Column, Pool, Row, Sqlite, TypeInfo, ValueRef,
-    sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteRow},
+    query::Query,
+    sqlite::{SqliteArguments, SqliteConnectOptions, SqlitePoolOptions, SqliteRow},
 };
 
 #[derive(Clone, Debug)]
@@ -126,12 +128,62 @@ impl Backend for SqliteConnection {
         .map_err(|e| e.to_string())
     }
 
+    async fn update(&self, table_name: &str, updates: Vec<RowUpdate>) -> Result<(), String> {
+        let mut tx = self.pool.begin().await.map_err(|e| e.to_string())?;
+        for row_update in updates {
+            let set_clauses: Vec<String> = row_update
+                .column_values
+                .iter()
+                .map(|(column_name, _)| format!("{} = ?", enquote(&column_name)))
+                .collect();
+            let where_clauses: Vec<String> = row_update
+                .primary_key
+                .iter()
+                .map(|(column_name, _)| {
+                    format!("{}.{} = ?", enquote(table_name), enquote(&column_name))
+                })
+                .collect();
+
+            let sql = format!(
+                "UPDATE {} SET {} WHERE {}",
+                enquote(table_name),
+                set_clauses.join(", "),
+                where_clauses.join(" AND ")
+            );
+
+            let mut query = sqlx::query(AssertSqlSafe(sql));
+            for (_, value) in &row_update.column_values {
+                query = bind_sql_value(value, query);
+            }
+            for (_, value) in &row_update.primary_key {
+                query = bind_sql_value(value, query);
+            }
+
+            query.execute(&mut *tx).await.map_err(|e| e.to_string())?;
+        }
+
+        tx.commit().await.map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     async fn schema_for_table(&self, table_name: &str) -> Result<SchemaResult, String> {
         let rows: Vec<(String, String, bool)> = sqlx::query_as(
             r#"
             SELECT name, type, "notnull"
             FROM pragma_table_info(?)
             ORDER BY cid
+            "#,
+        )
+        .bind(table_name)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| e.to_string())?;
+        let primary_key: Vec<(String,)> = sqlx::query_as(
+            r#"
+            SELECT name
+            FROM pragma_table_info(?)
+            WHERE pk > 0
+            ORDER BY pk;
             "#,
         )
         .bind(table_name)
@@ -148,7 +200,10 @@ impl Backend for SqliteConnection {
             })
             .collect();
 
-        Ok(SchemaResult::new(schema_rows))
+        Ok(SchemaResult {
+            rows: schema_rows,
+            primary_key: primary_key.into_iter().map(|r| r.0).collect(),
+        })
     }
 
     fn is_readonly(&self) -> bool {
@@ -163,7 +218,7 @@ fn to_cell(row: &SqliteRow, i: usize) -> Result<GridCell, sqlx::Error> {
     };
 
     if raw.is_null() {
-        return Ok(GridCell::Null);
+        return Ok(GridCell::Any(None));
     }
 
     let cell = match raw.type_info().name() {
@@ -179,4 +234,20 @@ fn to_cell(row: &SqliteRow, i: usize) -> Result<GridCell, sqlx::Error> {
 
 fn enquote(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+fn bind_sql_value<'a>(
+    cell: &GridCell,
+    query: Query<'a, sqlx::Sqlite, SqliteArguments>,
+) -> Query<'a, sqlx::Sqlite, SqliteArguments> {
+    match cell {
+        GridCell::Error(_) => query.bind(Option::<String>::None),
+        GridCell::Any(value) => query.bind(value),
+        GridCell::String(value) => query.bind(value),
+        GridCell::Bool(value) => query.bind(value),
+        GridCell::Integer(value) => query.bind(value),
+        GridCell::Float(value) => query.bind(value),
+        GridCell::BigNumber(value) => query.bind(value),
+        GridCell::Bytes(bytes) => query.bind(bytes.as_deref()),
+    }
 }

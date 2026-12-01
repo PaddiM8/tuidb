@@ -273,10 +273,37 @@ impl Keymap {
         }
     }
 
+    pub fn build_grid(bindings: &Vec<KeybindConfigEntry>) -> Self {
+        let mut base = Keymap::build_selection(bindings);
+        insert_keybind(&mut base.keybinds, single(Char('i')), CommandKind::EditCell);
+        insert_keybind(
+            &mut base.keybinds,
+            double(&mut base.double_keys_by_mode, Char('d'), Char('d')),
+            CommandKind::DeleteRow,
+        );
+        insert_keybind(
+            &mut base.keybinds,
+            ctrl(Char('s')),
+            CommandKind::ApplyUpdates,
+        );
+        // FIXME: Remove
+        insert_keybind(
+            &mut base.keybinds,
+            single(Char('w')),
+            CommandKind::ApplyUpdates,
+        );
+
+        base
+    }
+
     pub fn build_dialog(bindings: &Vec<KeybindConfigEntry>) -> Self {
         let mut keybinds = HashMap::from([
+            (single(Char('y')), CommandKind::Copy),
             (single(KeyCode::Esc), CommandKind::CloseDialog),
-            (single(KeyCode::Enter), CommandKind::Submit),
+            (
+                single_with_mode(KeyCode::Enter, Mode::Insert),
+                CommandKind::Submit,
+            ),
             (ctrl(Char('c')), CommandKind::CloseDialog),
         ]);
 
@@ -320,7 +347,15 @@ impl Keymap {
     }
 
     pub fn build_editor(bindings: &Vec<KeybindConfigEntry>) -> Self {
-        Keymap::build_global(bindings)
+        let mut base = Keymap::build_global(bindings);
+        insert_keybind(&mut base.keybinds, ctrl(Char('c')), CommandKind::NormalMode);
+        insert_keybind(
+            &mut base.keybinds,
+            single(KeyCode::Esc),
+            CommandKind::NormalMode,
+        );
+
+        base
     }
 
     pub fn resolve_event(&mut self, event: KeyEvent) -> Vec<Command> {

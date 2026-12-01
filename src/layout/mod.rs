@@ -2,8 +2,8 @@ use crossterm::event::{KeyCode, KeyEvent};
 
 use crate::{
     app::ConnectionKey,
-    database::{DatabaseConnection, QueryResult, QuerySorting},
-    layout::main_view::TabId,
+    database::{DatabaseConnection, QueryResult, QuerySorting, RowUpdate, SchemaResult},
+    layout::{dialogs::message_dialog::MessageKind, main_view::TabId},
 };
 
 pub mod components;
@@ -47,6 +47,8 @@ pub enum CommandKind {
     Unresolved(Vec<KeyEvent>),
     Nop,
 
+    Copy,
+
     // Global
     Quit,
     #[serde(skip)]
@@ -78,9 +80,11 @@ pub enum CommandKind {
     PageTop,
     PageBottom,
 
-    // Data
+    // Grid
     Sort,
-    Copy,
+    EditCell,
+    DeleteRow,
+    ApplyUpdates,
 
     // Dialogs
     CloseDialog,
@@ -105,14 +109,19 @@ pub enum Action {
     OpenConnection(String),
     OpenTable(String),
     SelectColumn(String),
+    RefreshTable,
+
+    // Grid
+    Db(TabId, ConnectionKey, DbEvent),
     RunRawQuery(String),
     Filter(String),
     Sort(Option<QuerySorting>),
-    Db(TabId, ConnectionKey, DbEvent),
+    ApplyUpdates(Vec<RowUpdate>),
 
     // Dialogs
     SubmitDialog,
     CloseDialog,
+    OpenMessageDialog(String, String, MessageKind),
     OpenConnectionsDialog,
     OpenTabDialog,
     OpenTableDialog,
@@ -120,10 +129,19 @@ pub enum Action {
 }
 
 #[derive(Clone, Debug)]
+pub enum DbResult<T> {
+    NewData(T),
+    KeepExistingData,
+    NoData,
+}
+
+#[derive(Clone, Debug)]
 pub enum DbEvent {
     Connected(DatabaseConnection),
     ConnectionFailed(String),
     Tables(Vec<String>),
-    Queried(QueryResult),
+    Queried(QueryResult, DbResult<SchemaResult>),
     QueryFailed(String),
+    UpdateFailed(String),
+    Updated,
 }
