@@ -293,21 +293,6 @@ impl MainView {
         }
     }
 
-    pub fn clear_updates(&mut self, tab_id: TabId) {
-        let Some(tab) = self.tabs.iter_mut().find(|t| t.tab_id() == tab_id) else {
-            return;
-        };
-
-        match tab {
-            Tab::Query(query_tab) => {
-                query_tab.grid.clear_updates();
-            }
-            Tab::Filter(filter_tab) => {
-                filter_tab.grid.clear_updates();
-            }
-        }
-    }
-
     pub fn load_result(
         &mut self,
         tab_id: TabId,
@@ -414,6 +399,13 @@ impl MainView {
         self.tabs.clear();
         self.tabs.push(Tab::new_query(TabId(0), &self.keymap_set));
         self.next_tab_id = TabId(1);
+    }
+
+    pub fn clear_updates(&mut self) {
+        self.tabs
+            .last_mut()
+            .map(|t| t.grid_mut())
+            .map(|grid| grid.clear_updates());
     }
 
     pub fn render(&mut self, frame: &mut Frame, connection: &ConnectionEntry, theme: &Theme) {

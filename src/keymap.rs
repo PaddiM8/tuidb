@@ -286,12 +286,6 @@ impl Keymap {
             ctrl(Char('s')),
             CommandKind::ApplyUpdates,
         );
-        // FIXME: Remove
-        insert_keybind(
-            &mut base.keybinds,
-            single(Char('w')),
-            CommandKind::ApplyUpdates,
-        );
 
         base
     }

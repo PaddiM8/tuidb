@@ -185,6 +185,11 @@ impl App {
                     main_view.close_all_tabs();
                 }
             }
+            "reset" => {
+                if let Some(main_view) = self.active_main_view_mut() {
+                    main_view.clear_updates();
+                }
+            }
             _ => (),
         }
     }
