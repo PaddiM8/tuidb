@@ -416,20 +416,48 @@ impl App {
             }
             Action::Quit => self.should_quit = true,
             Action::RefreshTable => {
-                let Some(connection_key) = self.active_main_view_key.as_ref() else {
-                    return;
-                };
-
-                let Some(table_name) = self
-                    .main_views
-                    .get_mut(&connection_key)
-                    .and_then(|v| v.table_name())
-                    .cloned()
+                let Some(filter) = self
+                    .active_main_view_key
+                    .as_ref()
+                    .and_then(|connection_key| self.main_views.get_mut(connection_key))
+                    .map(|main_view| main_view.filter())
+                    .clone()
                 else {
                     return;
                 };
 
-                self.handle_action(Action::OpenTable(table_name));
+                self.filter(filter, true);
+            }
+            Action::RefreshTableList => {
+                let Some(connection_key) = self.active_main_view_key.as_ref() else {
+                    return;
+                };
+
+                let Some(main_view) = self.main_views.get_mut(&connection_key) else {
+                    return;
+                };
+
+                let Some(connection) = self.connections.get(&connection_key).cloned() else {
+                    return;
+                };
+
+                let Some(tab_id) = main_view.active_tab_id() else {
+                    return;
+                };
+
+                main_view.set_table_list_status(Some(QueryStatus::Loading));
+
+                let tx = self.action_tx.clone();
+                let connection_key = connection_key.clone();
+                tokio::spawn(async move {
+                    // Placebo delay
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+
+                    if let Ok(tables) = connection.tables().await {
+                        let _ =
+                            tx.send(Action::Db(tab_id, connection_key, DbEvent::Tables(tables)));
+                    }
+                });
             }
             Action::OpenTable(table_name) => {
                 let Some(connection_key) = self.active_main_view_key.as_ref() else {
@@ -483,7 +511,7 @@ impl App {
                 };
 
                 let tab_id = if let Some(main_view) = self.main_views.get_mut(&connection_key) {
-                    main_view.set_query_status(Some(QueryStatus::Loading));
+                    main_view.set_grid_status(Some(QueryStatus::Loading));
                     main_view.active_tab_id()
                 } else {
                     return;
@@ -515,50 +543,7 @@ impl App {
                 });
             }
             Action::Filter(filter) => {
-                let Some(connection_key) = self.active_main_view_key.as_ref() else {
-                    return;
-                };
-
-                let Some(main_view) = self.main_views.get_mut(&connection_key) else {
-                    return;
-                };
-
-                main_view.set_query_status(Some(QueryStatus::Loading));
-                main_view.set_filter(Some(filter));
-
-                let Some(table_name) = main_view.table_name().cloned() else {
-                    return;
-                };
-
-                let Some(tab_id) = main_view.active_tab_id() else {
-                    return;
-                };
-
-                let Some(connection) = self.connections.get(&connection_key).cloned() else {
-                    return;
-                };
-
-                let tx = self.action_tx.clone();
-                let connection_key = connection_key.clone();
-                let Some(options) = main_view.query_options() else {
-                    return;
-                };
-
-                let options = options.clone();
-                tokio::spawn(async move {
-                    let action = match connection.query(table_name.as_str(), &options).await {
-                        Ok(result) => Action::Db(
-                            tab_id,
-                            connection_key,
-                            DbEvent::Queried(result, DbResult::KeepExistingData),
-                        ),
-                        Err(message) => {
-                            Action::Db(tab_id, connection_key, DbEvent::QueryFailed(message))
-                        }
-                    };
-
-                    let _ = tx.send(action);
-                });
+                self.filter(filter, false);
             }
             Action::Sort(sorting) => {
                 let Some(connection_key) = self.active_main_view_key.as_ref() else {
@@ -581,7 +566,7 @@ impl App {
                     return;
                 };
 
-                main_view.set_query_status(Some(QueryStatus::Loading));
+                main_view.set_grid_status(Some(QueryStatus::Loading));
                 main_view.set_sorting(sorting);
 
                 let tx = self.action_tx.clone();
@@ -646,6 +631,55 @@ impl App {
         }
     }
 
+    fn filter(&mut self, filter: String, use_placebo_delay: bool) {
+        let Some(connection_key) = self.active_main_view_key.as_ref() else {
+            return;
+        };
+
+        let Some(main_view) = self.main_views.get_mut(&connection_key) else {
+            return;
+        };
+
+        main_view.set_grid_status(Some(QueryStatus::Loading));
+        main_view.set_filter(Some(filter));
+
+        let Some(table_name) = main_view.table_name().cloned() else {
+            return;
+        };
+
+        let Some(tab_id) = main_view.active_tab_id() else {
+            return;
+        };
+
+        let Some(connection) = self.connections.get(&connection_key).cloned() else {
+            return;
+        };
+
+        let tx = self.action_tx.clone();
+        let connection_key = connection_key.clone();
+        let Some(options) = main_view.query_options() else {
+            return;
+        };
+
+        let options = options.clone();
+        tokio::spawn(async move {
+            if use_placebo_delay {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+
+            let action = match connection.query(table_name.as_str(), &options).await {
+                Ok(result) => Action::Db(
+                    tab_id,
+                    connection_key,
+                    DbEvent::Queried(result, DbResult::KeepExistingData),
+                ),
+                Err(message) => Action::Db(tab_id, connection_key, DbEvent::QueryFailed(message)),
+            };
+
+            let _ = tx.send(action);
+        });
+    }
+
     fn handle_db_event(&mut self, tab_id: TabId, connection_key: ConnectionKey, db_event: DbEvent) {
         let Some(main_view) = self.main_views.get_mut(&connection_key) else {
             return;
@@ -656,7 +690,8 @@ impl App {
                 self.connections
                     .insert(connection_key.clone(), connection.clone());
 
-                main_view.set_query_status(None);
+                main_view.set_grid_status(None);
+                main_view.set_table_list_status(Some(QueryStatus::Loading));
 
                 let Some(tab_id) = main_view.active_tab_id() else {
                     return;
@@ -671,16 +706,19 @@ impl App {
                 });
             }
             DbEvent::ConnectionFailed(message) => {
-                main_view.set_query_status(Some(QueryStatus::ConnectionError(message)))
+                main_view.set_grid_status(Some(QueryStatus::ConnectionError(message)))
             }
-            DbEvent::Tables(tables) => main_view.set_tables(tables),
+            DbEvent::Tables(tables) => {
+                main_view.set_table_list_status(None);
+                main_view.set_tables(tables);
+            }
             DbEvent::Queried(query_result, schema_result) => {
-                main_view.set_query_status(None);
+                main_view.set_grid_status(None);
                 main_view.load_result(tab_id, query_result, schema_result);
             }
             DbEvent::Updated => {}
             DbEvent::QueryFailed(message) => {
-                main_view.set_query_status(Some(QueryStatus::QueryError(message)))
+                main_view.set_grid_status(Some(QueryStatus::QueryError(message)))
             }
             DbEvent::UpdateFailed(message) => {
                 self.set_dialog(ActiveDialog::Message(

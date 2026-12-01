@@ -50,6 +50,7 @@ pub enum CommandKind {
     Nop,
 
     Copy,
+    Refresh,
 
     // Global
     Quit,
@@ -112,6 +113,7 @@ pub enum Action {
     OpenTable(String),
     SelectColumn(String),
     RefreshTable,
+    RefreshTableList,
 
     // Grid
     Db(TabId, ConnectionKey, DbEvent),

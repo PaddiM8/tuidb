@@ -261,6 +261,7 @@ impl Keymap {
                 CommandKind::PageTop,
             ),
             (shift(Char('G')), CommandKind::PageBottom),
+            (single(Char('r')), CommandKind::Refresh),
         ]);
 
         add_keybinds(&mut keybinds, &mut double_keys_by_mode, bindings);

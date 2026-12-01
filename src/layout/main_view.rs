@@ -10,7 +10,8 @@ use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
     style::{Style, Stylize},
-    widgets::{Block, Paragraph},
+    text::ToText,
+    widgets::{Block, Paragraph, Wrap},
 };
 use thousands::Separable;
 
@@ -94,14 +95,14 @@ impl Tab {
         }
     }
 
-    fn as_filter_mut(&mut self) -> Option<&mut FilterTab> {
+    fn as_filter(&self) -> Option<&FilterTab> {
         match self {
             Tab::Filter(tab) => Some(tab),
             _ => None,
         }
     }
 
-    fn as_filter(&self) -> Option<&FilterTab> {
+    fn as_filter_mut(&mut self) -> Option<&mut FilterTab> {
         match self {
             Tab::Filter(tab) => Some(tab),
             _ => None,
@@ -158,6 +159,7 @@ pub struct MainView {
     reported_row_count: Option<usize>,
     table_list: SelectableList,
     tab_list: SelectableList,
+    table_list_status: Option<QueryStatus>,
     keymap: Keymap,
     keymap_set: Rc<KeymapSet>,
     active: MainPane,
@@ -179,6 +181,7 @@ impl MainView {
             reported_row_count: None,
             table_list: table_list,
             tab_list: tab_list,
+            table_list_status: None,
             keymap: Keymap::build_global(&keymap_set.global),
             keymap_set: keymap_set.clone(),
             active: MainPane::Query,
@@ -326,7 +329,11 @@ impl MainView {
         self.tabs.last_mut().map(|t| t.grid_mut().clear_selection());
     }
 
-    pub fn set_query_status(&mut self, status: Option<QueryStatus>) {
+    pub fn set_table_list_status(&mut self, status: Option<QueryStatus>) {
+        self.table_list_status = status;
+    }
+
+    pub fn set_grid_status(&mut self, status: Option<QueryStatus>) {
         if let Some(grid) = self.tabs.last_mut().map(Tab::grid_mut) {
             grid.set_status(status);
         }
@@ -348,6 +355,18 @@ impl MainView {
             .last()
             .and_then(|t| t.as_filter())
             .map(|t| &t.query_options)
+    }
+
+    pub fn filter(&self) -> String {
+        if let Some(filter_tab) = self.tabs.last().and_then(|t| t.as_filter()) {
+            filter_tab
+                .query_options
+                .filter
+                .clone()
+                .unwrap_or(String::new())
+        } else {
+            String::new()
+        }
     }
 
     pub fn set_filter(&mut self, filter: Option<String>) {
@@ -542,8 +561,26 @@ impl MainView {
             MainPane::TableList => {
                 let table_list_block =
                     self.get_block_for_id("Tables", MainPane::TableList, theme, connection_color);
-                self.table_list
-                    .render(frame, theme, area, table_list_block, &self.tables);
+
+                match &self.table_list_status {
+                    Some(QueryStatus::Loading) => {
+                        let paragraph = Paragraph::new("Loading...")
+                            .fg(theme.dark_gray)
+                            .wrap(Wrap { trim: true })
+                            .block(table_list_block);
+                        frame.render_widget(paragraph, area);
+                    }
+                    Some(QueryStatus::ConnectionError(message)) => {
+                        let paragraph = Paragraph::new(message.to_text())
+                            .fg(theme.red)
+                            .wrap(Wrap { trim: true })
+                            .block(table_list_block);
+                        frame.render_widget(paragraph, area);
+                    }
+                    _ => self
+                        .table_list
+                        .render(frame, theme, area, table_list_block, &self.tables),
+                }
             }
             MainPane::TabList => {
                 let tab_list_block =
@@ -683,6 +720,7 @@ impl MainView {
                 self.active = MainPane::Grid;
                 self.tables.get(index).cloned().map(Action::OpenTable)
             }
+            SelectableListEvent::Refresh => Some(Action::RefreshTableList),
         }
     }
 
@@ -692,10 +730,11 @@ impl MainView {
                 if let Some(tab) = self.tabs.get(self.tabs.len() - index - 1) {
                     self.open_tab(tab.tab_id());
                 }
-            }
-        }
 
-        None
+                None
+            }
+            SelectableListEvent::Refresh => None,
+        }
     }
 }
 

@@ -358,6 +358,7 @@ impl Component for DataGrid {
     fn handle_command(&mut self, command: Command) -> Option<Vec<Action>> {
         let mut actions = Vec::new();
         match command.kind {
+            CommandKind::Refresh => actions.push(Action::RefreshTable),
             CommandKind::EditCell => {
                 if !self.is_editable {
                     return Some(actions);

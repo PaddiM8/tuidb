@@ -11,6 +11,7 @@ use crate::{
 
 pub enum SelectableListEvent {
     SubmittedIndex(usize),
+    Refresh,
 }
 
 pub struct SelectableList {
@@ -89,6 +90,9 @@ impl Component for SelectableList {
                 for _ in 0..command.multiplier {
                     self.state.select_previous();
                 }
+            }
+            CommandKind::Refresh => {
+                actions.push(SelectableListEvent::Refresh);
             }
             CommandKind::Submit => {
                 if let Some(index) = self.state.selected() {
