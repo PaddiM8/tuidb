@@ -44,6 +44,14 @@ pub struct DataGrid {
     selected_column_name: Option<String>,
 }
 
+#[derive(Clone, Debug)]
+pub struct DataGridSelection {
+    pub row: usize,
+    pub column: usize,
+    pub vertical_scroll: usize,
+    pub horizontal_scroll: usize,
+}
+
 impl DataGrid {
     pub fn new(keymap: Keymap, is_editable: bool) -> Self {
         let key_handler = build_edtui_key_handler();
@@ -97,6 +105,26 @@ impl DataGrid {
             DbResult::KeepExistingData => (),
             DbResult::NoData => self.primary_key = None,
         };
+    }
+
+    pub fn selected(&self) -> Option<DataGridSelection> {
+        if let Some(y) = self.state.selected() {
+            Some(DataGridSelection {
+                row: y,
+                column: self.state.selected_column().unwrap_or(0),
+                vertical_scroll: self.state.offset(),
+                horizontal_scroll: self.horizontal_scroll,
+            })
+        } else {
+            None
+        }
+    }
+
+    pub fn select(&mut self, position: DataGridSelection) {
+        self.state.select(Some(position.row));
+        self.state.select_column(Some(position.column));
+        *self.state.offset_mut() = position.vertical_scroll;
+        self.horizontal_scroll = position.horizontal_scroll;
     }
 
     pub fn clear_selection(&mut self) {
@@ -460,7 +488,6 @@ impl Component for DataGrid {
                 }
 
                 actions.push(Action::ApplyUpdates(updates, deletions));
-                actions.push(Action::RefreshTable);
             }
             CommandKind::Left => {
                 for _ in 0..command.multiplier {

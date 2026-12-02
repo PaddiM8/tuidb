@@ -24,7 +24,7 @@ use crate::{
         components::{
             Component,
             command_bar::CommandBar,
-            data_grid::DataGrid,
+            data_grid::{DataGrid, DataGridSelection},
             filter_bar::FilterBar,
             query_editor::QueryEditor,
             selectable_list::{SelectableList, SelectableListEvent},
@@ -337,6 +337,20 @@ impl MainView {
         if let Some(grid) = self.tabs.last_mut().map(Tab::grid_mut) {
             grid.set_status(status);
         }
+    }
+
+    pub fn grid_selected(&self) -> Option<DataGridSelection> {
+        self.tabs
+            .last()
+            .map(Tab::grid)
+            .and_then(|grid| grid.selected())
+    }
+
+    pub fn grid_select(&mut self, position: DataGridSelection) {
+        self.tabs
+            .last_mut()
+            .map(Tab::grid_mut)
+            .map(|grid| grid.select(position));
     }
 
     pub fn set_tables(&mut self, tables: Vec<String>) {

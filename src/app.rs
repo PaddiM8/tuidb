@@ -426,7 +426,7 @@ impl App {
                     return;
                 };
 
-                self.filter(filter, true);
+                self.filter(filter, true, true);
             }
             Action::RefreshTableList => {
                 let Some(connection_key) = self.active_main_view_key.as_ref() else {
@@ -487,9 +487,11 @@ impl App {
                         .await
                         .map_or(DbResult::NoData, |s| DbResult::NewData(s));
                     let action = match connection.query(&table_name, &options).await {
-                        Ok(result) => {
-                            Action::Db(tab_id, connection_key, DbEvent::Queried(result, schema))
-                        }
+                        Ok(result) => Action::Db(
+                            tab_id,
+                            connection_key,
+                            DbEvent::Queried(result, schema, None),
+                        ),
                         Err(message) => {
                             Action::Db(tab_id, connection_key, DbEvent::QueryFailed(message))
                         }
@@ -532,7 +534,7 @@ impl App {
                         Ok(result) => Action::Db(
                             tab_id,
                             connection_key,
-                            DbEvent::Queried(result, DbResult::NoData),
+                            DbEvent::Queried(result, DbResult::NoData, None),
                         ),
                         Err(message) => {
                             Action::Db(tab_id, connection_key, DbEvent::QueryFailed(message))
@@ -543,7 +545,7 @@ impl App {
                 });
             }
             Action::Filter(filter) => {
-                self.filter(filter, false);
+                self.filter(filter, false, false);
             }
             Action::Sort(sorting) => {
                 let Some(connection_key) = self.active_main_view_key.as_ref() else {
@@ -581,7 +583,7 @@ impl App {
                         Ok(result) => Action::Db(
                             tab_id,
                             connection_key,
-                            DbEvent::Queried(result, DbResult::KeepExistingData),
+                            DbEvent::Queried(result, DbResult::KeepExistingData, None),
                         ),
                         Err(message) => {
                             Action::Db(tab_id, connection_key, DbEvent::QueryFailed(message))
@@ -631,7 +633,7 @@ impl App {
         }
     }
 
-    fn filter(&mut self, filter: String, use_placebo_delay: bool) {
+    fn filter(&mut self, filter: String, use_placebo_delay: bool, keep_selection: bool) {
         let Some(connection_key) = self.active_main_view_key.as_ref() else {
             return;
         };
@@ -642,6 +644,12 @@ impl App {
 
         main_view.set_grid_status(Some(QueryStatus::Loading));
         main_view.set_filter(Some(filter));
+
+        let selected = if keep_selection {
+            main_view.grid_selected()
+        } else {
+            None
+        };
 
         let Some(table_name) = main_view.table_name().cloned() else {
             return;
@@ -664,14 +672,14 @@ impl App {
         let options = options.clone();
         tokio::spawn(async move {
             if use_placebo_delay {
-                tokio::time::sleep(Duration::from_millis(250)).await;
+                tokio::time::sleep(Duration::from_millis(200)).await;
             }
 
             let action = match connection.query(table_name.as_str(), &options).await {
                 Ok(result) => Action::Db(
                     tab_id,
                     connection_key,
-                    DbEvent::Queried(result, DbResult::KeepExistingData),
+                    DbEvent::Queried(result, DbResult::KeepExistingData, selected),
                 ),
                 Err(message) => Action::Db(tab_id, connection_key, DbEvent::QueryFailed(message)),
             };
@@ -712,11 +720,27 @@ impl App {
                 main_view.set_table_list_status(None);
                 main_view.set_tables(tables);
             }
-            DbEvent::Queried(query_result, schema_result) => {
+            DbEvent::Queried(query_result, schema_result, selection) => {
                 main_view.set_grid_status(None);
                 main_view.load_result(tab_id, query_result, schema_result);
+
+                if let Some(selection) = selection {
+                    main_view.grid_select(selection);
+                }
             }
-            DbEvent::Updated => {}
+            DbEvent::Updated => {
+                let Some(filter) = self
+                    .active_main_view_key
+                    .as_ref()
+                    .and_then(|connection_key| self.main_views.get_mut(connection_key))
+                    .map(|main_view| main_view.filter())
+                    .clone()
+                else {
+                    return;
+                };
+
+                self.filter(filter, true, true);
+            }
             DbEvent::QueryFailed(message) => {
                 main_view.set_grid_status(Some(QueryStatus::QueryError(message)))
             }

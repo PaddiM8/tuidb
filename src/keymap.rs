@@ -300,6 +300,7 @@ impl Keymap {
                 CommandKind::Submit,
             ),
             (ctrl(Char('c')), CommandKind::CloseDialog),
+            (single(KeyCode::Enter), CommandKind::Submit),
         ]);
 
         let mut double_keys_by_mode = HashMap::new();

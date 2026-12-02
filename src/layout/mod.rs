@@ -5,7 +5,10 @@ use crate::{
     database::{
         DatabaseConnection, QueryResult, QuerySorting, RowDeletion, RowUpdate, SchemaResult,
     },
-    layout::{dialogs::message_dialog::MessageKind, main_view::TabId},
+    layout::{
+        components::data_grid::DataGridSelection, dialogs::message_dialog::MessageKind,
+        main_view::TabId,
+    },
 };
 
 pub mod components;
@@ -144,7 +147,11 @@ pub enum DbEvent {
     Connected(DatabaseConnection),
     ConnectionFailed(String),
     Tables(Vec<String>),
-    Queried(QueryResult, DbResult<SchemaResult>),
+    Queried(
+        QueryResult,
+        DbResult<SchemaResult>,
+        Option<DataGridSelection>,
+    ),
     QueryFailed(String),
     UpdateFailed(String),
     Updated,
