@@ -8,8 +8,7 @@ use crate::{
 
 use sqlx::{
     AssertSqlSafe, Column, Pool, Row, Sqlite, TypeInfo, ValueRef,
-    query::Query,
-    sqlite::{SqliteArguments, SqliteConnectOptions, SqlitePoolOptions, SqliteRow},
+    sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteRow},
 };
 
 #[derive(Clone, Debug)]
@@ -32,6 +31,74 @@ impl SqliteConnection {
             config: config,
             pool: pool,
         })
+    }
+
+    fn queries_for_update(
+        &self,
+        table_name: &str,
+        updates: Vec<RowUpdate>,
+        deletions: Vec<RowDeletion>,
+    ) -> Result<Vec<String>, String> {
+        let mut queries: Vec<String> = Vec::new();
+        for row_update in updates {
+            let set_clauses: Vec<String> = row_update
+                .column_values
+                .iter()
+                .map(|(column_name, column_value)| {
+                    format!(
+                        "{} = {}",
+                        enquote(&column_name),
+                        cell_to_literal(column_value)
+                    )
+                })
+                .collect();
+            let where_clauses: Vec<String> = row_update
+                .primary_key
+                .iter()
+                .map(|(column_name, column_value)| {
+                    format!(
+                        "{}.{} = {}",
+                        enquote(table_name),
+                        enquote(&column_name),
+                        cell_to_literal(column_value)
+                    )
+                })
+                .collect();
+
+            let sql = format!(
+                "UPDATE {} SET {} WHERE {}",
+                enquote(table_name),
+                set_clauses.join(", "),
+                where_clauses.join(" AND ")
+            );
+
+            queries.push(sql);
+        }
+
+        for row_deletion in deletions {
+            let where_clauses: Vec<String> = row_deletion
+                .primary_key
+                .iter()
+                .map(|(column_name, column_value)| {
+                    format!(
+                        "{}.{} = {}",
+                        enquote(table_name),
+                        enquote(&column_name),
+                        cell_to_literal(column_value)
+                    )
+                })
+                .collect();
+
+            let sql = format!(
+                "DELETE FROM {} WHERE {}",
+                enquote(table_name),
+                where_clauses.join(" AND ")
+            );
+
+            queries.push(sql);
+        }
+
+        Ok(queries)
     }
 }
 
@@ -135,63 +202,29 @@ impl Backend for SqliteConnection {
         deletions: Vec<RowDeletion>,
     ) -> Result<(), String> {
         let mut tx = self.pool.begin().await.map_err(|e| e.to_string())?;
-        for row_update in updates {
-            let set_clauses: Vec<String> = row_update
-                .column_values
-                .iter()
-                .map(|(column_name, _)| format!("{} = ?", enquote(&column_name)))
-                .collect();
-            let where_clauses: Vec<String> = row_update
-                .primary_key
-                .iter()
-                .map(|(column_name, _)| {
-                    format!("{}.{} = ?", enquote(table_name), enquote(&column_name))
-                })
-                .collect();
 
-            let sql = format!(
-                "UPDATE {} SET {} WHERE {}",
-                enquote(table_name),
-                set_clauses.join(", "),
-                where_clauses.join(" AND ")
-            );
-
-            let mut query = sqlx::query(AssertSqlSafe(sql));
-            for (_, value) in &row_update.column_values {
-                query = bind_sql_value(value, query);
-            }
-            for (_, value) in &row_update.primary_key {
-                query = bind_sql_value(value, query);
-            }
-
-            query.execute(&mut *tx).await.map_err(|e| e.to_string())?;
-        }
-
-        for row_deletion in deletions {
-            let where_clauses: Vec<String> = row_deletion
-                .primary_key
-                .iter()
-                .map(|(column_name, _)| {
-                    format!("{}.{} = ?", enquote(table_name), enquote(&column_name))
-                })
-                .collect();
-
-            let sql = format!(
-                "DELETE FROM {} WHERE {}",
-                enquote(table_name),
-                where_clauses.join(" AND ")
-            );
-
-            let mut query = sqlx::query(AssertSqlSafe(sql));
-            for (_, value) in &row_deletion.primary_key {
-                query = bind_sql_value(value, query);
-            }
-
-            query.execute(&mut *tx).await.map_err(|e| e.to_string())?;
+        for query in self.queries_for_update(table_name, updates, deletions)? {
+            sqlx::query(AssertSqlSafe(query))
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
         }
 
         tx.commit().await.map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    fn query_for_update(
+        &self,
+        table_name: &str,
+        updates: Vec<RowUpdate>,
+        deletions: Vec<RowDeletion>,
+    ) -> Result<String, String> {
+        let query = self
+            .queries_for_update(table_name, updates, deletions)?
+            .join(";\n");
+
+        Ok(query)
     }
 
     async fn schema_for_table(&self, table_name: &str) -> Result<SchemaResult, String> {
@@ -264,18 +297,23 @@ fn enquote(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
-fn bind_sql_value<'a>(
-    cell: &GridCell,
-    query: Query<'a, sqlx::Sqlite, SqliteArguments>,
-) -> Query<'a, sqlx::Sqlite, SqliteArguments> {
+fn cell_to_literal(cell: &GridCell) -> String {
+    const NULL: &str = "NULL";
+    let quote = |s: &str| format!("'{}'", s.replace('\'', "''"));
+
     match cell {
-        GridCell::Error(_) => query.bind(Option::<String>::None),
-        GridCell::Any(value) => query.bind(value),
-        GridCell::String(value) => query.bind(value),
-        GridCell::Bool(value) => query.bind(value),
-        GridCell::Integer(value) => query.bind(value),
-        GridCell::Float(value) => query.bind(value),
-        GridCell::BigNumber(value) => query.bind(value),
-        GridCell::Bytes(bytes) => query.bind(bytes.as_deref()),
+        GridCell::Error(_) => NULL.to_string(),
+        GridCell::Any(value) | GridCell::String(value) | GridCell::BigNumber(value) => {
+            value.as_deref().map_or(NULL.to_string(), quote)
+        }
+        GridCell::Bool(value) => value.map_or(NULL.into(), |b| (b as i32).to_string()),
+        GridCell::Integer(value) => value.map_or(NULL.into(), |i| i.to_string()),
+        GridCell::Float(value) => value.map_or(NULL.into(), |f| format!("{f:?}")),
+        GridCell::Bytes(bytes) => bytes.as_deref().map_or(NULL.into(), |b| {
+            format!(
+                "X'{}'",
+                b.iter().map(|x| format!("{x:02X}")).collect::<String>()
+            )
+        }),
     }
 }

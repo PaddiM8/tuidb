@@ -279,6 +279,11 @@ impl Keymap {
         insert_keybind(&mut base.keybinds, single(Char('i')), CommandKind::EditCell);
         insert_keybind(
             &mut base.keybinds,
+            shift(Char('Y')),
+            CommandKind::OpenCopyDialog,
+        );
+        insert_keybind(
+            &mut base.keybinds,
             double(&mut base.double_keys_by_mode, Char('d'), Char('d')),
             CommandKind::DeleteRow,
         );
@@ -296,11 +301,24 @@ impl Keymap {
             (single(Char('y')), CommandKind::Copy),
             (single(KeyCode::Esc), CommandKind::CloseDialog),
             (
+                single_with_mode(KeyCode::Esc, Mode::Insert),
+                CommandKind::CloseDialog,
+            ),
+            (single(KeyCode::Enter), CommandKind::Submit),
+            (
                 single_with_mode(KeyCode::Enter, Mode::Insert),
                 CommandKind::Submit,
             ),
             (ctrl(Char('c')), CommandKind::CloseDialog),
-            (single(KeyCode::Enter), CommandKind::Submit),
+            (single(KeyCode::Up), CommandKind::Up),
+            (single(KeyCode::Down), CommandKind::Down),
+            (single_with_mode(KeyCode::Up, Mode::Insert), CommandKind::Up),
+            (
+                single_with_mode(KeyCode::Down, Mode::Insert),
+                CommandKind::Down,
+            ),
+            (ctrl(Char('p')), CommandKind::Up),
+            (ctrl(Char('n')), CommandKind::Down),
         ]);
 
         let mut double_keys_by_mode = HashMap::new();
@@ -312,16 +330,6 @@ impl Keymap {
             buffer: Vec::new(),
             last_unresolved_key_press: None,
         }
-    }
-
-    pub fn build_find_dialog(bindings: &Vec<KeybindConfigEntry>) -> Self {
-        let mut base = Keymap::build_dialog(bindings);
-        insert_keybind(&mut base.keybinds, single(KeyCode::Up), CommandKind::Up);
-        insert_keybind(&mut base.keybinds, single(KeyCode::Down), CommandKind::Down);
-        insert_keybind(&mut base.keybinds, ctrl(Char('p')), CommandKind::Up);
-        insert_keybind(&mut base.keybinds, ctrl(Char('n')), CommandKind::Down);
-
-        base
     }
 
     pub fn build_command_bar(bindings: &Vec<KeybindConfigEntry>) -> Self {

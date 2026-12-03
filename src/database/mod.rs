@@ -225,6 +225,17 @@ impl DatabaseConnection {
         }
     }
 
+    pub fn query_for_update(
+        &self,
+        table_name: &str,
+        updates: Vec<RowUpdate>,
+        deletions: Vec<RowDeletion>,
+    ) -> Result<String, String> {
+        match self {
+            DatabaseConnection::Sqlite(c) => c.query_for_update(table_name, updates, deletions),
+        }
+    }
+
     pub async fn tables(&self) -> Result<Vec<String>, String> {
         match self {
             DatabaseConnection::Sqlite(c) => c.tables().await,
@@ -257,6 +268,13 @@ pub trait Backend {
         updates: Vec<RowUpdate>,
         deletions: Vec<RowDeletion>,
     ) -> Result<(), String>;
+
+    fn query_for_update(
+        &self,
+        table_name: &str,
+        updates: Vec<RowUpdate>,
+        deletions: Vec<RowDeletion>,
+    ) -> Result<String, String>;
 
     async fn schema_for_table(&self, table_name: &str) -> Result<SchemaResult, String>;
 

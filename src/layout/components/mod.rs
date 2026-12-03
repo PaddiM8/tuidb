@@ -21,7 +21,7 @@ pub trait Component {
 
     fn handle_key(&mut self, key: KeyEvent) -> Vec<Self::Output>;
 
-    fn handle_command(&mut self, command: Command) -> Option<Vec<Self::Output>>;
+    fn handle_command(&mut self, command: Command) -> Vec<Self::Output>;
 }
 
 pub fn build_edtui_key_handler() -> KeyEventHandler {

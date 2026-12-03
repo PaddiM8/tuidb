@@ -101,12 +101,12 @@ impl Component for FilterBar {
         self.keymap
             .resolve_event_with_mode(event, self.mode())
             .into_iter()
-            .filter_map(|c| self.handle_command(c))
+            .map(|c| self.handle_command(c))
             .flatten()
             .collect()
     }
 
-    fn handle_command(&mut self, command: Command) -> Option<Vec<Action>> {
+    fn handle_command(&mut self, command: Command) -> Vec<Action> {
         let mut actions = Vec::new();
         match command.kind {
             CommandKind::Unresolved(events) => {
@@ -125,9 +125,13 @@ impl Component for FilterBar {
             CommandKind::NormalMode => {
                 self.state.mode = EditorMode::Normal;
             }
-            _ => return None,
+            _ => return Vec::new(),
         }
 
-        Some(actions)
+        if actions.len() == 0 {
+            actions.push(Action::Handled);
+        }
+
+        actions
     }
 }

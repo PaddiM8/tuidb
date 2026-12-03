@@ -10,6 +10,7 @@ use crate::{
 };
 
 pub enum SelectableListEvent {
+    Handled,
     SubmittedIndex(usize),
     Refresh,
 }
@@ -73,12 +74,12 @@ impl Component for SelectableList {
         self.keymap
             .resolve_event(event)
             .into_iter()
-            .filter_map(|c| self.handle_command(c))
+            .map(|c| self.handle_command(c))
             .flatten()
             .collect()
     }
 
-    fn handle_command(&mut self, command: Command) -> Option<Vec<SelectableListEvent>> {
+    fn handle_command(&mut self, command: Command) -> Vec<SelectableListEvent> {
         let mut actions = Vec::new();
         match command.kind {
             CommandKind::Down => {
@@ -99,9 +100,13 @@ impl Component for SelectableList {
                     actions.push(SelectableListEvent::SubmittedIndex(index));
                 }
             }
-            _ => return None,
+            _ => return Vec::new(),
         }
 
-        Some(actions)
+        if actions.len() == 0 {
+            actions.push(SelectableListEvent::Handled);
+        }
+
+        actions
     }
 }

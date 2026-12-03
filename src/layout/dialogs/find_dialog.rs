@@ -164,15 +164,15 @@ impl<T: Display + Clone> Component for FindDialog<T> {
         self.keymap
             .resolve_event_with_mode(event, Mode::Insert)
             .into_iter()
-            .filter_map(|c| self.handle_command(c))
+            .map(|c| self.handle_command(c))
             .flatten()
             .collect()
     }
 
-    fn handle_command(&mut self, command: Command) -> Option<Vec<Action>> {
+    fn handle_command(&mut self, command: Command) -> Vec<Action> {
         let base_action = build_dialog_action(&command.kind);
         if let Some(base_action) = base_action {
-            return Some(vec![base_action]);
+            return vec![base_action];
         }
 
         match command.kind {
@@ -183,9 +183,9 @@ impl<T: Display + Clone> Component for FindDialog<T> {
             }
             CommandKind::Up => self.state.select_previous(),
             CommandKind::Down => self.state.select_next(),
-            _ => return None,
+            _ => return Vec::new(),
         };
 
-        Some(Vec::new())
+        vec![Action::Handled]
     }
 }

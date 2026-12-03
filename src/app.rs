@@ -12,10 +12,10 @@ use crate::{
     layout::{
         Action, Command,
         CommandKind::{self},
-        DbEvent, DbResult, View,
+        CopyKind, DbEvent, DbResult, View,
         components::{Component, query_editor::QueryEditor},
         dialogs::{
-            TabDialogEntry,
+            COPY_DIALOG_ENTRIES, CopyDialogEntry, TabDialogEntry,
             find_dialog::FindDialog,
             message_dialog::{MessageDialog, MessageKind},
         },
@@ -39,6 +39,7 @@ enum ActiveDialog {
     Tabs,
     Tables,
     Columns,
+    Copy,
 }
 
 #[derive(Debug, Clone, Hash, Eq, PartialEq)]
@@ -63,16 +64,13 @@ pub struct App {
     tab_dialog: FindDialog<TabDialogEntry>,
     table_dialog: FindDialog<String>,
     column_dialog: FindDialog<String>,
+    copy_dialog: FindDialog<CopyDialogEntry>,
 }
 
 impl App {
     pub fn new(config: Config, theme: Theme, action_tx: UnboundedSender<Action>) -> Self {
         let keymap = Keymap::build_global(&config.keymap.global);
-        let message_keymap = Keymap::build_dialog(&config.keymap.dialog);
-        let connections_keymap = Keymap::build_find_dialog(&config.keymap.find_dialog);
-        let tab_keymap = Keymap::build_find_dialog(&config.keymap.find_dialog);
-        let table_keymap = Keymap::build_find_dialog(&config.keymap.find_dialog);
-        let column_keymap = Keymap::build_find_dialog(&config.keymap.find_dialog);
+        let dialog_keymap = Keymap::build_dialog(&config.keymap.dialog);
 
         Self {
             should_quit: false,
@@ -88,11 +86,12 @@ impl App {
             start_view: StartView::new(),
             active_view: ActiveView::Start,
             active_dialog: ActiveDialog::Connections,
-            message_dialog: MessageDialog::new(message_keymap),
-            connections_dialog: FindDialog::new(String::from("Connections"), connections_keymap),
-            tab_dialog: FindDialog::new(String::from("Tabs"), tab_keymap),
-            table_dialog: FindDialog::new(String::from("Tables"), table_keymap),
-            column_dialog: FindDialog::new(String::from("Columns"), column_keymap),
+            message_dialog: MessageDialog::new(dialog_keymap.clone()),
+            connections_dialog: FindDialog::new(String::from("Connections"), dialog_keymap.clone()),
+            tab_dialog: FindDialog::new(String::from("Tabs"), dialog_keymap.clone()),
+            table_dialog: FindDialog::new(String::from("Tables"), dialog_keymap.clone()),
+            column_dialog: FindDialog::new(String::from("Columns"), dialog_keymap.clone()),
+            copy_dialog: FindDialog::new(String::from("Copy"), dialog_keymap),
         }
     }
 
@@ -117,6 +116,8 @@ impl App {
             self.table_dialog.handle_key(event)
         } else if let ActiveDialog::Columns = self.active_dialog {
             self.column_dialog.handle_key(event)
+        } else if let ActiveDialog::Copy = self.active_dialog {
+            self.copy_dialog.handle_key(event)
         } else if let ActiveView::Start = self.active_view {
             self.start_view.handle_key(event)
         } else if let ActiveView::Main = self.active_view {
@@ -155,16 +156,19 @@ impl App {
             self.table_dialog.handle_command(command.clone())
         } else if let ActiveDialog::Columns = self.active_dialog {
             self.column_dialog.handle_command(command.clone())
+        } else if let ActiveDialog::Copy = self.active_dialog {
+            self.copy_dialog.handle_command(command.clone())
         } else if let ActiveView::Start = self.active_view {
             self.start_view.handle_command(command.clone())
         } else if let ActiveView::Main = self.active_view {
-            self.active_main_view_mut()
-                .and_then(|main_view| main_view.handle_command(command.clone()))
+            self.active_main_view_mut().map_or(Vec::new(), |main_view| {
+                main_view.handle_command(command.clone())
+            })
         } else {
-            None
+            Vec::new()
         };
 
-        if let Some(actions) = actions {
+        if actions.len() > 0 {
             for action in actions {
                 self.handle_action(action);
             }
@@ -187,7 +191,7 @@ impl App {
             }
             "reset" => {
                 if let Some(main_view) = self.active_main_view_mut() {
-                    main_view.clear_updates();
+                    main_view.clear_updates_and_deletions();
                 }
             }
             _ => (),
@@ -303,20 +307,25 @@ impl App {
                     &entries,
                 );
             }
+            ActiveDialog::Copy => {
+                let entries: Vec<&CopyDialogEntry> = COPY_DIALOG_ENTRIES.iter().collect();
+                self.copy_dialog.render(
+                    frame,
+                    &self.theme,
+                    frame.area(),
+                    Block::bordered().border_style(self.theme.border_selected),
+                    &entries,
+                );
+            }
             ActiveDialog::None => (),
         }
     }
 
     pub fn handle_action(&mut self, action: Action) {
         match action {
-            Action::Copy(text) => {
-                if let Some(clipboard) = &mut self.clipboard {
-                    if clipboard.set_text(text).is_ok() {
-                        self.set_status_message(String::from("Copied to clipboard"));
-                    } else {
-                        self.set_status_message(String::from("Failed to copy to clipboard"));
-                    }
-                }
+            Action::Handled => {}
+            Action::Copy(kind) => {
+                self.handle_copy(kind);
             }
             Action::WaitForNextKey(fallback) => {
                 let tx = self.action_tx.clone();
@@ -371,6 +380,10 @@ impl App {
             Action::OpenColumnDialog => {
                 self.column_dialog.reset();
                 self.set_dialog(ActiveDialog::Columns)
+            }
+            Action::OpenCopyDialog => {
+                self.copy_dialog.reset();
+                self.set_dialog(ActiveDialog::Copy)
             }
             Action::OpenConnection(connection_name) => {
                 let Some(config) = self
@@ -633,6 +646,60 @@ impl App {
         }
     }
 
+    fn handle_copy(&mut self, copy: CopyKind) {
+        if let CopyKind::Value(text) = copy {
+            return self.copy_text(text);
+        }
+
+        match copy {
+            CopyKind::Value(_) => unreachable!(),
+            CopyKind::FilterQuery => todo!(),
+            CopyKind::UpdateQuery => {
+                let Some(connection_key) = self.active_main_view_key.as_ref() else {
+                    return;
+                };
+
+                let Some(main_view) = self.main_views.get_mut(&connection_key) else {
+                    return;
+                };
+
+                let Some(table_name) = main_view.table_name() else {
+                    return;
+                };
+
+                let Some(connection) = self.connections.get(&connection_key) else {
+                    return;
+                };
+
+                let (updates, deletions) = match main_view.updates_and_deletions() {
+                    Ok((updates, deletions)) => (updates, deletions),
+                    Err(error) => {
+                        self.set_status_message(String::from(error));
+                        return;
+                    }
+                };
+
+                if let Ok(query) = connection.query_for_update(table_name, updates, deletions) {
+                    self.copy_text(query);
+                } else {
+                    self.set_status_message(String::from("Failed to generate update query"));
+                }
+            }
+            CopyKind::ResultAsCsv => todo!(),
+            CopyKind::ResultAsQuery => todo!(),
+        }
+    }
+
+    fn copy_text(&mut self, text: String) {
+        if let Some(clipboard) = &mut self.clipboard {
+            if clipboard.set_text(text).is_ok() {
+                self.set_status_message(String::from("Copied to clipboard"));
+            } else {
+                self.set_status_message(String::from("Failed to copy to clipboard"));
+            }
+        }
+    }
+
     fn filter(&mut self, filter: String, use_placebo_delay: bool, keep_selection: bool) {
         let Some(connection_key) = self.active_main_view_key.as_ref() else {
             return;
@@ -774,6 +841,10 @@ impl App {
                 .column_dialog
                 .selected_value()
                 .map(|x| Action::SelectColumn(x.clone())),
+            ActiveDialog::Copy => self
+                .copy_dialog
+                .selected_value()
+                .map(|x| Action::Copy(x.choice.clone())),
         };
 
         self.set_view(ActiveView::Main);

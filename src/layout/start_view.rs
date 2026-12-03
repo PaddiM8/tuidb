@@ -25,7 +25,7 @@ impl View for StartView {
         Vec::new()
     }
 
-    fn handle_command(&mut self, _: Command) -> Option<Vec<Action>> {
-        None
+    fn handle_command(&mut self, _: Command) -> Vec<Action> {
+        Vec::new()
     }
 }

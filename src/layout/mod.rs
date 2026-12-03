@@ -37,7 +37,7 @@ impl Mode {
 pub trait View {
     fn handle_key(&mut self, event: KeyEvent) -> Vec<Action>;
 
-    fn handle_command(&mut self, command: Command) -> Option<Vec<Action>>;
+    fn handle_command(&mut self, command: Command) -> Vec<Action>;
 }
 
 #[derive(Clone, Debug)]
@@ -98,16 +98,28 @@ pub enum CommandKind {
     FindTab,
     FindTable,
     FindColumn,
+    OpenCopyDialog,
+}
+
+#[derive(Clone, Debug)]
+pub enum CopyKind {
+    Value(String),
+    FilterQuery,
+    UpdateQuery,
+    ResultAsCsv,
+    ResultAsQuery,
 }
 
 #[derive(Clone, Debug)]
 pub enum Action {
+    Handled,
+
     // Global
     Quit,
     WaitForNextKey(CommandKind),
     HandleCommand(CommandKind),
     HandleCommandString(String),
-    Copy(String),
+    Copy(CopyKind),
 
     // Main
     CloseCommandBar,
@@ -133,6 +145,7 @@ pub enum Action {
     OpenTabDialog,
     OpenTableDialog,
     OpenColumnDialog,
+    OpenCopyDialog,
 }
 
 #[derive(Clone, Debug)]

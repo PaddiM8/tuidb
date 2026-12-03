@@ -8,7 +8,9 @@ use ratatui::{
 
 use crate::{
     keymap::Keymap,
-    layout::{Action, Command, CommandKind, components::Component, dialogs::build_dialog_action},
+    layout::{
+        Action, Command, CommandKind, CopyKind, components::Component, dialogs::build_dialog_action,
+    },
     theme::Theme,
 };
 
@@ -87,27 +89,27 @@ impl Component for MessageDialog {
         self.keymap
             .resolve_event(event)
             .into_iter()
-            .filter_map(|c| self.handle_command(c))
+            .map(|c| self.handle_command(c))
             .flatten()
             .collect()
     }
 
-    fn handle_command(&mut self, command: Command) -> Option<Vec<Action>> {
+    fn handle_command(&mut self, command: Command) -> Vec<Action> {
         let base_action = build_dialog_action(&command.kind);
         if let Some(base_action) = base_action {
-            return Some(vec![base_action]);
+            return vec![base_action];
         }
 
         match command.kind {
             CommandKind::Copy => {
-                return Some(vec![Action::Copy(
+                return vec![Action::Copy(CopyKind::Value(
                     self.message.clone().unwrap_or(String::new()),
-                )]);
+                ))];
             }
             CommandKind::Submit | CommandKind::CloseDialog => {
-                return Some(vec![Action::CloseDialog]);
+                return vec![Action::CloseDialog];
             }
-            _ => return None,
+            _ => return Vec::new(),
         };
     }
 }

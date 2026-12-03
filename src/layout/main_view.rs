@@ -17,7 +17,9 @@ use thousands::Separable;
 
 use crate::{
     config::{ConnectionColor, ConnectionEntry, KeymapSet},
-    database::{QueryOptions, QueryResult, QuerySorting, QueryStatus, SchemaResult},
+    database::{
+        QueryOptions, QueryResult, QuerySorting, QueryStatus, RowDeletion, RowUpdate, SchemaResult,
+    },
     keymap::Keymap,
     layout::{
         Action, Command, CommandKind, DbResult, Mode, View,
@@ -434,11 +436,17 @@ impl MainView {
         self.next_tab_id = TabId(1);
     }
 
-    pub fn clear_updates(&mut self) {
+    pub fn clear_updates_and_deletions(&mut self) {
         self.tabs
             .last_mut()
             .map(|t| t.grid_mut())
-            .map(|grid| grid.clear_updates());
+            .map(|grid| grid.clear_updates_and_deletions());
+    }
+
+    pub fn updates_and_deletions(&self) -> Result<(Vec<RowUpdate>, Vec<RowDeletion>), String> {
+        self.tabs.last().map_or(Ok((Vec::new(), Vec::new())), |t| {
+            t.grid().updates_and_deletions()
+        })
     }
 
     pub fn render(&mut self, frame: &mut Frame, connection: &ConnectionEntry, theme: &Theme) {
@@ -707,29 +715,31 @@ impl MainView {
         actions
     }
 
-    fn handle_command_in_component(&mut self, command: Command) -> Option<Vec<Action>> {
+    fn handle_command_in_component(&mut self, command: Command) -> Vec<Action> {
         match self.active {
-            MainPane::TableList => None,
-            MainPane::TabList => None,
+            MainPane::TableList => Vec::new(),
+            MainPane::TabList => Vec::new(),
             MainPane::Query => {
                 if let Some(query_editor) = self.active_query_editor_mut() {
                     query_editor.handle_command(command)
                 } else if let Some(filter_bar) = self.active_filter_bar_mut() {
                     filter_bar.handle_command(command)
                 } else {
-                    None
+                    Vec::new()
                 }
             }
             MainPane::Grid => self
                 .tabs
                 .last_mut()
                 .map(Tab::grid_mut)
-                .and_then(|grid| grid.handle_command(command)),
+                .map(|grid| grid.handle_command(command))
+                .unwrap_or(Vec::new()),
         }
     }
 
     fn handle_command_in_table_list(&mut self, command: SelectableListEvent) -> Option<Action> {
         match command {
+            SelectableListEvent::Handled => Some(Action::Handled),
             SelectableListEvent::SubmittedIndex(index) => {
                 self.active = MainPane::Grid;
                 self.tables.get(index).cloned().map(Action::OpenTable)
@@ -740,6 +750,7 @@ impl MainView {
 
     fn handle_command_in_tab_list(&mut self, command: SelectableListEvent) -> Option<Action> {
         match command {
+            SelectableListEvent::Handled => Some(Action::Handled),
             SelectableListEvent::SubmittedIndex(index) => {
                 if let Some(tab) = self.tabs.get(self.tabs.len() - index - 1) {
                     self.open_tab(tab.tab_id());
@@ -770,27 +781,27 @@ impl View for MainView {
         if commands.len() > 0 {
             commands
                 .into_iter()
-                .flat_map(|c| {
-                    if let Some(actions) = self.handle_command(c) {
-                        actions
-                    } else {
-                        Vec::new()
-                    }
-                })
+                .flat_map(|c| self.handle_command(c))
                 .collect()
         } else {
             self.handle_key_in_component(event)
         }
     }
 
-    fn handle_command(&mut self, command: Command) -> Option<Vec<Action>> {
+    fn handle_command(&mut self, command: Command) -> Vec<Action> {
         let mut actions = Vec::new();
         match command.kind {
-            CommandKind::Unresolved(events) => actions.extend(
-                events
+            CommandKind::Unresolved(events) => {
+                let new_actions: Vec<Action> = events
                     .into_iter()
-                    .flat_map(|e| self.handle_key_in_component(e)),
-            ),
+                    .flat_map(|e| self.handle_key_in_component(e))
+                    .collect();
+                if new_actions.len() == 0 {
+                    return new_actions;
+                }
+
+                actions.extend(new_actions);
+            }
             CommandKind::Quit => actions.push(Action::Quit),
             CommandKind::ToggleFullscreen => self.is_fullscreen = !self.is_fullscreen,
             CommandKind::NewTab => {
@@ -823,6 +834,10 @@ impl View for MainView {
             _ => return self.handle_command_in_component(command),
         }
 
-        Some(actions)
+        if actions.len() == 0 {
+            actions.push(Action::Handled);
+        }
+
+        actions
     }
 }

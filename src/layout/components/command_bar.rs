@@ -40,7 +40,7 @@ impl Component for CommandBar {
             .keymap
             .resolve_event(event)
             .into_iter()
-            .filter_map(|c| self.handle_command(c))
+            .map(|c| self.handle_command(c))
             .flatten()
             .collect();
         if actions.len() == 0 {
@@ -52,7 +52,7 @@ impl Component for CommandBar {
         }
     }
 
-    fn handle_command(&mut self, command: Command) -> Option<Vec<Action>> {
+    fn handle_command(&mut self, command: Command) -> Vec<Action> {
         let mut actions = Vec::new();
         match command.kind {
             CommandKind::CloseCommandBar => {
@@ -64,9 +64,13 @@ impl Component for CommandBar {
                 ));
                 actions.push(Action::CloseCommandBar);
             }
-            _ => (),
+            _ => return Vec::new(),
         }
 
-        Some(actions)
+        if actions.len() == 0 {
+            actions.push(Action::Handled);
+        }
+
+        actions
     }
 }

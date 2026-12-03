@@ -15,7 +15,7 @@ use crate::{
     database::{GridCell, QuerySorting, QueryStatus, RowDeletion, RowUpdate},
     keymap::Keymap,
     layout::{
-        Action, Command, CommandKind, DbResult, Mode,
+        Action, Command, CommandKind, CopyKind, DbResult, Mode,
         components::{Component, build_edtui_key_handler},
         dialogs::message_dialog::MessageKind,
     },
@@ -84,7 +84,74 @@ impl DataGrid {
         &self.header
     }
 
-    pub fn clear_updates(&mut self) {
+    pub fn updates_and_deletions(&self) -> Result<(Vec<RowUpdate>, Vec<RowDeletion>), String> {
+        let mut edited_by_row: HashMap<i32, Vec<(i32, GridCell)>> = HashMap::new();
+        for (position, edited_cell) in &self.edited_cells {
+            edited_by_row
+                .entry(position.0)
+                .or_default()
+                .push((position.1, edited_cell.clone()));
+        }
+
+        let Some(primary_key) = &self.primary_key else {
+            return Err(String::from("Cannot update a table with no primary key."));
+        };
+
+        let primary_key_indices: Vec<usize> = primary_key
+            .iter()
+            .filter_map(|name| {
+                self.header
+                    .iter()
+                    .position(|s| s == name)
+                    .map(|i| i as usize)
+            })
+            .collect();
+        let mut updates = Vec::new();
+        for (row_index, items) in edited_by_row {
+            let update = RowUpdate {
+                column_values: items
+                    .iter()
+                    .filter_map(|item| {
+                        self.header
+                            .get(item.0 as usize)
+                            .map(|column_name| (column_name.clone(), item.1.clone()))
+                    })
+                    .collect(),
+                primary_key: primary_key_indices
+                    .iter()
+                    .map(|i| {
+                        (
+                            primary_key[*i].clone(),
+                            self.rows[row_index as usize][*i].clone(),
+                        )
+                    })
+                    .collect(),
+            };
+
+            updates.push(update);
+        }
+
+        let mut deletions = Vec::new();
+        for row_index in &self.deleted_rows {
+            let deletion = RowDeletion {
+                primary_key: primary_key_indices
+                    .iter()
+                    .map(|i| {
+                        (
+                            primary_key[*i].clone(),
+                            self.rows[*row_index as usize][*i].clone(),
+                        )
+                    })
+                    .collect(),
+            };
+
+            deletions.push(deletion);
+        }
+
+        Ok((updates, deletions))
+    }
+
+    pub fn clear_updates_and_deletions(&mut self) {
         self.edited_cells.clear();
         self.deleted_rows.clear();
     }
@@ -216,7 +283,10 @@ impl DataGrid {
         } else if let Some(selected_column) = self.state.selected_column()
             && selected_column == self.visible_column_count.saturating_sub(1)
         {
-            widths[0] = edge_column_width;
+            if widths.len() > 0 {
+                widths[0] = edge_column_width;
+            }
+
             right_align_first_column = true;
         } else if self.visible_column_count > 0 {
             widths[self.visible_column_count - 1] = edge_column_width;
@@ -339,14 +409,16 @@ impl Component for DataGrid {
                 && let Some(input) = self.input.take()
                 && let Some(selected_cell) = self.state.selected_cell()
             {
+                let selected_row_index = selected_cell.0;
+                let selected_column_index = selected_cell.1 + self.horizontal_scroll;
                 let existing_cell = self
                     .rows
-                    .get(selected_cell.0)
-                    .and_then(|row| row.get(selected_cell.1));
+                    .get(selected_row_index)
+                    .and_then(|row| row.get(selected_column_index));
                 let new_value = &input.lines.to_string();
 
                 // If the value is the same, don't mark it as edited
-                let selection = (selected_cell.0 as i32, selected_cell.1 as i32);
+                let selection = (selected_row_index as i32, selected_column_index as i32);
                 if existing_cell
                     .and_then(|c| c.text())
                     .map_or(false, |x| &x == new_value)
@@ -378,18 +450,18 @@ impl Component for DataGrid {
         self.keymap
             .resolve_event(event)
             .into_iter()
-            .filter_map(|c| self.handle_command(c))
+            .map(|c| self.handle_command(c))
             .flatten()
             .collect()
     }
 
-    fn handle_command(&mut self, command: Command) -> Option<Vec<Action>> {
+    fn handle_command(&mut self, command: Command) -> Vec<Action> {
         let mut actions = Vec::new();
         match command.kind {
             CommandKind::Refresh => actions.push(Action::RefreshTable),
             CommandKind::EditCell => {
                 if !self.is_editable {
-                    return Some(actions);
+                    return actions;
                 }
 
                 if let Some(selected_cell) = self.state.selected_cell() {
@@ -400,10 +472,10 @@ impl Component for DataGrid {
                         .and_then(|cell| cell.text())
                         .unwrap_or(String::new());
 
-                    if let Some(edited_cell) = self
-                        .edited_cells
-                        .get(&(selected_cell.0 as i32, selected_cell.1 as i32))
-                    {
+                    if let Some(edited_cell) = self.edited_cells.get(&(
+                        selected_cell.0 as i32,
+                        (selected_cell.1 + self.horizontal_scroll) as i32,
+                    )) {
                         selected_value = edited_cell.text().unwrap_or(String::new());
                     }
 
@@ -419,76 +491,16 @@ impl Component for DataGrid {
                     self.deleted_rows.insert(selected);
                 }
             }
-            CommandKind::ApplyUpdates => {
-                let mut edited_by_row: HashMap<i32, Vec<(i32, GridCell)>> = HashMap::new();
-                for (position, edited_cell) in &mut self.edited_cells {
-                    edited_by_row
-                        .entry(position.0)
-                        .or_default()
-                        .push((position.1, edited_cell.clone()));
-                }
-
-                let Some(primary_key) = &self.primary_key else {
-                    return Some(vec![Action::OpenMessageDialog(
+            CommandKind::ApplyUpdates => match self.updates_and_deletions() {
+                Ok((updates, deletions)) => actions.push(Action::ApplyUpdates(updates, deletions)),
+                Err(error) => {
+                    return vec![Action::OpenMessageDialog(
                         String::from("Error"),
-                        String::from("Cannot update a table with no primary key."),
+                        error,
                         MessageKind::Error,
-                    )]);
-                };
-
-                let primary_key_indices: Vec<usize> = primary_key
-                    .iter()
-                    .filter_map(|name| {
-                        self.header
-                            .iter()
-                            .position(|s| s == name)
-                            .map(|i| i as usize)
-                    })
-                    .collect();
-                let mut updates = Vec::new();
-                for (row_index, items) in edited_by_row {
-                    let update = RowUpdate {
-                        column_values: items
-                            .iter()
-                            .filter_map(|item| {
-                                self.header
-                                    .get(item.0 as usize)
-                                    .map(|column_name| (column_name.clone(), item.1.clone()))
-                            })
-                            .collect(),
-                        primary_key: primary_key_indices
-                            .iter()
-                            .map(|i| {
-                                (
-                                    primary_key[*i].clone(),
-                                    self.rows[row_index as usize][*i].clone(),
-                                )
-                            })
-                            .collect(),
-                    };
-
-                    updates.push(update);
+                    )];
                 }
-
-                let mut deletions = Vec::new();
-                for row_index in &self.deleted_rows {
-                    let deletion = RowDeletion {
-                        primary_key: primary_key_indices
-                            .iter()
-                            .map(|i| {
-                                (
-                                    primary_key[*i].clone(),
-                                    self.rows[*row_index as usize][*i].clone(),
-                                )
-                            })
-                            .collect(),
-                    };
-
-                    deletions.push(deletion);
-                }
-
-                actions.push(Action::ApplyUpdates(updates, deletions));
-            }
+            },
             CommandKind::Left => {
                 for _ in 0..command.multiplier {
                     self.focus_left();
@@ -540,17 +552,20 @@ impl Component for DataGrid {
             }
             CommandKind::Copy => match &self.status {
                 Some(QueryStatus::ConnectionError(message)) => {
-                    actions.push(Action::Copy(message.clone()));
+                    actions.push(Action::Copy(CopyKind::Value(message.clone())));
                 }
                 Some(QueryStatus::QueryError(message)) => {
-                    actions.push(Action::Copy(message.clone()));
+                    actions.push(Action::Copy(CopyKind::Value(message.clone())));
                 }
                 Some(QueryStatus::Loading) => (),
                 None => (),
             },
+            CommandKind::OpenCopyDialog => {
+                actions.push(Action::OpenCopyDialog);
+            }
             CommandKind::Sort => {
                 let Some(column_to_sort) = &self.selected_column_name else {
-                    return Some(Vec::new());
+                    return Vec::new();
                 };
 
                 match &self.sorting {
@@ -587,10 +602,14 @@ impl Component for DataGrid {
                     }
                 }
             }
-            _ => return None,
+            _ => return Vec::new(),
         }
 
-        Some(actions)
+        if actions.len() == 0 {
+            return vec![Action::Handled];
+        }
+
+        actions
     }
 }
 
@@ -617,7 +636,10 @@ fn build_row<'a>(
         .map(|(column_index, c)| {
             let is_column_selected = selected_x.map_or(false, |x| x == column_index);
 
-            let edited_cell = edited_cells.get(&(row_index as i32, column_index as i32));
+            let edited_cell = edited_cells.get(&(
+                row_index as i32,
+                column_index.saturating_add(horizontal_scroll) as i32,
+            ));
             let is_edited = edited_cell.is_some();
             let cell = edited_cell.unwrap_or(c);
 

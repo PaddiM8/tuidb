@@ -1,6 +1,4 @@
-use crossterm::event::{Event, KeyEvent};
-use edtui::actions::Action::DeleteWordBackward;
-use edtui::events::{KeyEventHandler, KeyEventRegister, KeyInput};
+use crossterm::event::KeyEvent;
 use edtui::{EditorEventHandler, EditorState, EditorTheme, EditorView};
 use edtui::{EditorMode, SyntaxHighlighter};
 use ratatui::DefaultTerminal;
@@ -74,12 +72,12 @@ impl Component for QueryEditor {
         self.keymap
             .resolve_event_with_mode(event, self.mode())
             .into_iter()
-            .filter_map(|c| self.handle_command(c))
+            .map(|c| self.handle_command(c))
             .flatten()
             .collect()
     }
 
-    fn handle_command(&mut self, command: Command) -> Option<Vec<Action>> {
+    fn handle_command(&mut self, command: Command) -> Vec<Action> {
         let mut actions = Vec::new();
         match command.kind {
             CommandKind::Unresolved(events) => {
@@ -98,9 +96,13 @@ impl Component for QueryEditor {
             CommandKind::NormalMode => {
                 self.state.mode = EditorMode::Normal;
             }
-            _ => return None,
+            _ => return Vec::new(),
         }
 
-        Some(actions)
+        if actions.len() == 0 {
+            actions.push(Action::Handled);
+        }
+
+        actions
     }
 }
