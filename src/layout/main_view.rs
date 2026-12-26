@@ -17,16 +17,14 @@ use thousands::Separable;
 
 use crate::{
     config::{ConnectionColor, ConnectionEntry, KeymapSet},
-    database::{
-        QueryOptions, QueryResult, QuerySorting, QueryStatus, RowDeletion, RowUpdate, SchemaResult,
-    },
+    database::{QueryOptions, QueryResult, QuerySorting, QueryStatus, SchemaResult},
     keymap::Keymap,
     layout::{
         Action, Command, CommandKind, DbResult, Mode, View,
         components::{
             Component,
             command_bar::CommandBar,
-            data_grid::{DataGrid, DataGridSelection},
+            data_grid::{DataGrid, DataGridChanges, DataGridSelection},
             filter_bar::FilterBar,
             query_editor::QueryEditor,
             selectable_list::{SelectableList, SelectableListEvent},
@@ -440,13 +438,13 @@ impl MainView {
         self.tabs
             .last_mut()
             .map(|t| t.grid_mut())
-            .map(|grid| grid.clear_updates_and_deletions());
+            .map(|grid| grid.clear_changes());
     }
 
-    pub fn updates_and_deletions(&self) -> Result<(Vec<RowUpdate>, Vec<RowDeletion>), String> {
-        self.tabs.last().map_or(Ok((Vec::new(), Vec::new())), |t| {
-            t.grid().updates_and_deletions()
-        })
+    pub fn changes(&self) -> Result<DataGridChanges, String> {
+        self.tabs
+            .last()
+            .map_or(Ok(DataGridChanges::default()), |t| t.grid().changes())
     }
 
     pub fn render(&mut self, frame: &mut Frame, connection: &ConnectionEntry, theme: &Theme) {
@@ -525,7 +523,7 @@ impl MainView {
             .tabs
             .last()
             .map(|t| t.grid())
-            .map(|grid| grid.update_count());
+            .map(|grid| grid.change_count());
         let count_text = if let Some(update_count) = update_count
             && update_count > 0
         {

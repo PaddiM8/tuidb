@@ -12,7 +12,7 @@ use ratatui::{
 use ratatui_table::{Cell, Row, Table, TableState};
 
 use crate::{
-    database::{GridCell, QuerySorting, QueryStatus, RowDeletion, RowUpdate},
+    database::{GridCell, QuerySorting, QueryStatus, RowDeletion, RowInsertion, RowUpdate},
     keymap::Keymap,
     layout::{
         Action, Command, CommandKind, CopyKind, DbResult, Mode,
@@ -28,6 +28,7 @@ pub struct DataGrid {
     primary_key: Option<Vec<String>>,
     is_editable: bool,
     edited_cells: HashMap<(i32, i32), GridCell>,
+    inserted_rows: HashSet<usize>,
     deleted_rows: HashSet<usize>,
     state: TableState,
     input: Option<EditorState>,
@@ -52,6 +53,25 @@ pub struct DataGridSelection {
     pub horizontal_scroll: usize,
 }
 
+#[derive(Debug)]
+pub struct DataGridChanges {
+    pub updates: Vec<RowUpdate>,
+    pub insertion_columns: Vec<String>,
+    pub insertions: Vec<RowInsertion>,
+    pub deletions: Vec<RowDeletion>,
+}
+
+impl Default for DataGridChanges {
+    fn default() -> Self {
+        DataGridChanges {
+            updates: Vec::new(),
+            insertion_columns: Vec::new(),
+            insertions: Vec::new(),
+            deletions: Vec::new(),
+        }
+    }
+}
+
 impl DataGrid {
     pub fn new(keymap: Keymap, is_editable: bool) -> Self {
         let key_handler = build_edtui_key_handler();
@@ -63,6 +83,7 @@ impl DataGrid {
             primary_key: None,
             is_editable: is_editable,
             edited_cells: HashMap::new(),
+            inserted_rows: HashSet::new(),
             deleted_rows: HashSet::new(),
             state: TableState::default(),
             input: None,
@@ -84,7 +105,8 @@ impl DataGrid {
         &self.header
     }
 
-    pub fn updates_and_deletions(&self) -> Result<(Vec<RowUpdate>, Vec<RowDeletion>), String> {
+    pub fn changes(&self) -> Result<DataGridChanges, String> {
+        // Updates
         let mut edited_by_row: HashMap<i32, Vec<(i32, GridCell)>> = HashMap::new();
         for (position, edited_cell) in &self.edited_cells {
             edited_by_row
@@ -131,6 +153,15 @@ impl DataGrid {
             updates.push(update);
         }
 
+        // Insertions
+        let insertions = self
+            .inserted_rows
+            .iter()
+            .filter_map(|i| self.rows.get(*i).cloned())
+            .map(|row| RowInsertion { values: row })
+            .collect();
+
+        // Deletions
         let mut deletions = Vec::new();
         for row_index in &self.deleted_rows {
             let deletion = RowDeletion {
@@ -148,11 +179,17 @@ impl DataGrid {
             deletions.push(deletion);
         }
 
-        Ok((updates, deletions))
+        Ok(DataGridChanges {
+            updates,
+            insertion_columns: self.header.clone(),
+            insertions,
+            deletions,
+        })
     }
 
-    pub fn clear_updates_and_deletions(&mut self) {
+    pub fn clear_changes(&mut self) {
         self.edited_cells.clear();
+        self.inserted_rows.clear();
         self.deleted_rows.clear();
     }
 
@@ -164,8 +201,7 @@ impl DataGrid {
     ) {
         self.header = header;
         self.rows = rows;
-        self.edited_cells.clear();
-        self.deleted_rows.clear();
+        self.clear_changes();
 
         match primary_key {
             DbResult::NewData(primary_key) => self.primary_key = Some(primary_key),
@@ -204,8 +240,8 @@ impl DataGrid {
         self.state.select_column(Some(index));
     }
 
-    pub fn update_count(&self) -> usize {
-        self.edited_cells.len() + self.deleted_rows.len()
+    pub fn change_count(&self) -> usize {
+        self.edited_cells.len() + self.inserted_rows.len() + self.deleted_rows.len()
     }
 
     pub fn mode(&self) -> Mode {
@@ -319,6 +355,7 @@ impl DataGrid {
                 &self.rows,
                 selected_cell,
                 &self.edited_cells,
+                self.inserted_rows.contains(&i),
                 self.deleted_rows.contains(&i),
                 i,
                 self.horizontal_scroll,
@@ -398,6 +435,71 @@ impl DataGrid {
             self.state.select_next();
         }
     }
+
+    fn insert_row(&mut self, index: usize, row: Vec<GridCell>) {
+        self.rows.insert(index, row);
+
+        let old_edited_cells = std::mem::take(&mut self.edited_cells);
+        self.edited_cells = old_edited_cells
+            .into_iter()
+            .map(|(k, v)| {
+                // For every row after the newly inserted one, increment the
+                // row index by one
+                let new_key = if k.0 as usize >= index {
+                    (k.0 + 1, k.1)
+                } else {
+                    k
+                };
+                (new_key, v)
+            })
+            .collect();
+
+        let old_inserted_rows = std::mem::take(&mut self.inserted_rows);
+        self.inserted_rows = old_inserted_rows
+            .into_iter()
+            .map(|i| if i >= index { i + 1 } else { i })
+            .collect();
+
+        let old_deleted_rows = std::mem::take(&mut self.deleted_rows);
+        self.deleted_rows = old_deleted_rows
+            .into_iter()
+            .map(|i| if i >= index { i + 1 } else { i })
+            .collect();
+
+        self.inserted_rows.insert(index);
+    }
+
+    fn delete_row(&mut self, index: usize) {
+        self.rows.remove(index);
+        self.inserted_rows.remove(&index);
+
+        let old_edited_cells = std::mem::take(&mut self.edited_cells);
+        self.edited_cells = old_edited_cells
+            .into_iter()
+            .map(|(k, v)| {
+                // For every row after the newly inserted one, decrement the
+                // row index by one
+                let new_key = if k.0 as usize >= index {
+                    (k.0.saturating_sub(1), k.1)
+                } else {
+                    k
+                };
+                (new_key, v)
+            })
+            .collect();
+
+        let old_inserted_rows = std::mem::take(&mut self.inserted_rows);
+        self.inserted_rows = old_inserted_rows
+            .into_iter()
+            .map(|i| if i >= index { i.saturating_sub(1) } else { i })
+            .collect();
+
+        let old_deleted_rows = std::mem::take(&mut self.deleted_rows);
+        self.deleted_rows = old_deleted_rows
+            .into_iter()
+            .map(|i| if i >= index { i.saturating_sub(1) } else { i })
+            .collect();
+    }
 }
 
 impl Component for DataGrid {
@@ -431,7 +533,13 @@ impl Component for DataGrid {
                 let new_cell = existing_cell.map(|cell| cell.with_value(Some(&new_value)));
                 match new_cell {
                     Some(Ok(new_cell)) => {
-                        self.edited_cells.insert(selection, new_cell);
+                        // If the row hasn't been applied to the database yet, update it in-place.
+                        // Otherwise, add it to the "to be updated" list (edited_cells).
+                        if self.inserted_rows.contains(&(selection.0 as usize)) {
+                            self.rows[selection.0 as usize][selection.1 as usize] = new_cell;
+                        } else {
+                            self.edited_cells.insert(selection, new_cell);
+                        }
                     }
                     // TODO: Handle Some(Err(_))
                     _ => (),
@@ -486,13 +594,52 @@ impl Component for DataGrid {
                     self.input = Some(editor_state)
                 }
             }
-            CommandKind::DeleteRow => {
-                if let Some(selected) = self.state.selected() {
-                    self.deleted_rows.insert(selected);
+            CommandKind::NewRowAbove => {
+                let Some(selected) = self.state.selected() else {
+                    return Vec::new();
+                };
+
+                for _ in 0..command.multiplier {
+                    let row = self.rows[selected]
+                        .iter()
+                        .map(|cell| cell.as_null())
+                        .collect();
+
+                    self.insert_row(selected, row);
+                    self.state.select_previous();
                 }
             }
-            CommandKind::ApplyUpdates => match self.updates_and_deletions() {
-                Ok((updates, deletions)) => actions.push(Action::ApplyUpdates(updates, deletions)),
+            CommandKind::NewRowBelow => {
+                let Some(selected) = self.state.selected() else {
+                    return Vec::new();
+                };
+
+                for _ in 0..command.multiplier {
+                    let row = self.rows[selected]
+                        .iter()
+                        .map(|cell| cell.as_null())
+                        .collect();
+                    self.insert_row(selected + 1, row);
+                    self.state.select_next();
+                }
+            }
+            CommandKind::DeleteRow => {
+                for _ in 0..command.multiplier {
+                    let Some(selected) = self.state.selected() else {
+                        break;
+                    };
+
+                    // If the row has not yet been applied to the database, remove it immediately,
+                    // otherwise add it to the "to be deleted" set
+                    if self.inserted_rows.get(&selected).is_some() {
+                        self.delete_row(selected);
+                    } else {
+                        self.deleted_rows.insert(selected);
+                    }
+                }
+            }
+            CommandKind::ApplyUpdates => match self.changes() {
+                Ok(changes) => actions.push(Action::ApplyUpdates(changes)),
                 Err(error) => {
                     return vec![Action::OpenMessageDialog(
                         String::from("Error"),
@@ -617,6 +764,7 @@ fn build_row<'a>(
     items: &'a Vec<Vec<GridCell>>,
     selected_cell: Option<(usize, usize)>,
     edited_cells: &'a HashMap<(i32, i32), GridCell>,
+    is_new: bool,
     is_deleted: bool,
     row_index: usize,
     horizontal_scroll: usize,
@@ -653,16 +801,32 @@ fn build_row<'a>(
                 theme,
             );
 
-            match (is_deleted, is_column_selected) {
-                (true, true) => cell.style(theme.item_removed_selected),
-                (true, false) => cell.style(theme.item_removed),
+            match (is_new, is_deleted) {
+                (true, false) => match (is_column_selected, is_row_selected) {
+                    (true, true) => cell.style(theme.item_new_selected),
+                    (true, false) | (false, true) => cell.style(theme.item_new_selected_secondary),
+                    (false, false) => cell.style(theme.item_new),
+                },
+                (false, true) => match (is_column_selected, is_row_selected) {
+                    (true, true) => cell.style(theme.item_removed_selected),
+                    (true, false) | (false, true) => {
+                        cell.style(theme.item_removed_selected_secondary)
+                    }
+                    (false, false) => cell.style(theme.item_removed),
+                },
                 _ => cell,
             }
         });
 
-    match (is_deleted, is_row_selected) {
-        (true, true) => Row::new(cells).style(theme.item_removed_selected),
-        (true, false) => Row::new(cells).style(theme.item_removed),
+    match (is_new, is_deleted) {
+        (true, false) => match is_row_selected {
+            true => Row::new(cells).style(theme.item_new_selected_secondary),
+            false => Row::new(cells).style(theme.item_new),
+        },
+        (false, true) => match is_row_selected {
+            true => Row::new(cells).style(theme.item_removed_selected_secondary),
+            false => Row::new(cells).style(theme.item_removed),
+        },
         _ => Row::new(cells),
     }
 }

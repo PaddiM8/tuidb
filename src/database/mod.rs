@@ -1,4 +1,7 @@
-use crate::{config::BackendDetails, database::sqlite::SqliteConnection};
+use crate::{
+    config::BackendDetails, database::sqlite::SqliteConnection,
+    layout::components::data_grid::DataGridChanges,
+};
 
 pub mod sqlite;
 
@@ -41,6 +44,11 @@ impl QueryResult {
 pub struct RowUpdate {
     pub primary_key: Vec<(String, GridCell)>,
     pub column_values: Vec<(String, GridCell)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RowInsertion {
+    pub values: Vec<GridCell>,
 }
 
 #[derive(Debug, Clone)]
@@ -166,6 +174,19 @@ impl GridCell {
             }
         }
     }
+
+    pub fn as_null(&self) -> GridCell {
+        match &self {
+            GridCell::Error(_) => self.clone(),
+            GridCell::Any(_) => GridCell::Any(None),
+            GridCell::String(_) => GridCell::String(None),
+            GridCell::Bool(_) => GridCell::Bool(None),
+            GridCell::Integer(_) => GridCell::Integer(None),
+            GridCell::Float(_) => GridCell::Float(None),
+            GridCell::BigNumber(_) => GridCell::BigNumber(None),
+            GridCell::Bytes(_) => GridCell::Bytes(None),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -214,25 +235,19 @@ impl DatabaseConnection {
         }
     }
 
-    pub async fn update(
-        &self,
-        table_name: &str,
-        updates: Vec<RowUpdate>,
-        deletions: Vec<RowDeletion>,
-    ) -> Result<(), String> {
+    pub async fn update(&self, table_name: &str, changes: DataGridChanges) -> Result<(), String> {
         match self {
-            DatabaseConnection::Sqlite(c) => c.update(table_name, updates, deletions).await,
+            DatabaseConnection::Sqlite(c) => c.update(table_name, changes).await,
         }
     }
 
     pub fn query_for_update(
         &self,
         table_name: &str,
-        updates: Vec<RowUpdate>,
-        deletions: Vec<RowDeletion>,
+        changes: DataGridChanges,
     ) -> Result<String, String> {
         match self {
-            DatabaseConnection::Sqlite(c) => c.query_for_update(table_name, updates, deletions),
+            DatabaseConnection::Sqlite(c) => c.query_for_update(table_name, changes),
         }
     }
 
@@ -262,18 +277,12 @@ pub trait Backend {
 
     async fn tables(&self) -> Result<Vec<String>, String>;
 
-    async fn update(
-        &self,
-        table_name: &str,
-        updates: Vec<RowUpdate>,
-        deletions: Vec<RowDeletion>,
-    ) -> Result<(), String>;
+    async fn update(&self, table_name: &str, changes: DataGridChanges) -> Result<(), String>;
 
     fn query_for_update(
         &self,
         table_name: &str,
-        updates: Vec<RowUpdate>,
-        deletions: Vec<RowDeletion>,
+        changes: DataGridChanges,
     ) -> Result<String, String>;
 
     async fn schema_for_table(&self, table_name: &str) -> Result<SchemaResult, String>;

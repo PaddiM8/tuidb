@@ -14,6 +14,7 @@ use crate::theme::Theme;
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Config {
     pub connections: Vec<ConnectionEntry>,
+    #[serde(default)]
     pub keymap: Rc<KeymapSet>,
     pub theme: Option<String>,
 }

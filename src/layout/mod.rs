@@ -2,11 +2,10 @@ use crossterm::event::{KeyCode, KeyEvent};
 
 use crate::{
     app::ConnectionKey,
-    database::{
-        DatabaseConnection, QueryResult, QuerySorting, RowDeletion, RowUpdate, SchemaResult,
-    },
+    database::{DatabaseConnection, QueryResult, QuerySorting, SchemaResult},
     layout::{
-        components::data_grid::DataGridSelection, dialogs::message_dialog::MessageKind,
+        components::data_grid::{DataGridChanges, DataGridSelection},
+        dialogs::message_dialog::MessageKind,
         main_view::TabId,
     },
 };
@@ -89,6 +88,8 @@ pub enum CommandKind {
     // Grid
     Sort,
     EditCell,
+    NewRowAbove,
+    NewRowBelow,
     DeleteRow,
     ApplyUpdates,
 
@@ -110,7 +111,7 @@ pub enum CopyKind {
     ResultAsQuery,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub enum Action {
     Handled,
 
@@ -135,7 +136,7 @@ pub enum Action {
     RunRawQuery(String),
     Filter(String),
     Sort(Option<QuerySorting>),
-    ApplyUpdates(Vec<RowUpdate>, Vec<RowDeletion>),
+    ApplyUpdates(DataGridChanges),
 
     // Dialogs
     SubmitDialog,

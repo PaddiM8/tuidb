@@ -606,7 +606,7 @@ impl App {
                     let _ = tx.send(action);
                 });
             }
-            Action::ApplyUpdates(updates, deletions) => {
+            Action::ApplyUpdates(changes) => {
                 let Some(connection_key) = self.active_main_view_key.as_ref() else {
                     return;
                 };
@@ -630,10 +630,7 @@ impl App {
                 let tx = self.action_tx.clone();
                 let connection_key = connection_key.clone();
                 tokio::spawn(async move {
-                    let action = match connection
-                        .update(table_name.as_str(), updates, deletions)
-                        .await
-                    {
+                    let action = match connection.update(table_name.as_str(), changes).await {
                         Ok(_) => Action::Db(tab_id, connection_key, DbEvent::Updated),
                         Err(message) => {
                             Action::Db(tab_id, connection_key, DbEvent::UpdateFailed(message))
@@ -671,15 +668,15 @@ impl App {
                     return;
                 };
 
-                let (updates, deletions) = match main_view.updates_and_deletions() {
-                    Ok((updates, deletions)) => (updates, deletions),
+                let changes = match main_view.changes() {
+                    Ok(changes) => changes,
                     Err(error) => {
                         self.set_status_message(String::from(error));
                         return;
                     }
                 };
 
-                if let Ok(query) = connection.query_for_update(table_name, updates, deletions) {
+                if let Ok(query) = connection.query_for_update(table_name, changes) {
                     self.copy_text(query);
                 } else {
                     self.set_status_message(String::from("Failed to generate update query"));

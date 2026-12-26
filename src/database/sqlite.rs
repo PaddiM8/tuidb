@@ -1,9 +1,9 @@
 use crate::{
     config::SqliteConnectionDetails,
     database::{
-        Backend, DatabaseSchemaRow, GridCell, QueryOptions, QueryResult, QuerySorting, RowDeletion,
-        RowUpdate, SchemaResult,
+        Backend, DatabaseSchemaRow, GridCell, QueryOptions, QueryResult, QuerySorting, SchemaResult,
     },
+    layout::components::data_grid::DataGridChanges,
 };
 
 use sqlx::{
@@ -36,11 +36,12 @@ impl SqliteConnection {
     fn queries_for_update(
         &self,
         table_name: &str,
-        updates: Vec<RowUpdate>,
-        deletions: Vec<RowDeletion>,
+        changes: DataGridChanges,
     ) -> Result<Vec<String>, String> {
         let mut queries: Vec<String> = Vec::new();
-        for row_update in updates {
+
+        // Updates
+        for row_update in changes.updates {
             let set_clauses: Vec<String> = row_update
                 .column_values
                 .iter()
@@ -75,7 +76,26 @@ impl SqliteConnection {
             queries.push(sql);
         }
 
-        for row_deletion in deletions {
+        // Insertions
+        let insertion_columns = changes.insertion_columns.join(", ");
+        for row_insertion in changes.insertions {
+            let values: Vec<String> = row_insertion
+                .values
+                .iter()
+                .map(|cell| cell_to_literal(cell))
+                .collect();
+            let sql = format!(
+                "INSERT INTO {} ({}) VALUES ({})",
+                enquote(table_name),
+                insertion_columns,
+                values.join(", ")
+            );
+
+            queries.push(sql);
+        }
+
+        // Deletions
+        for row_deletion in changes.deletions {
             let where_clauses: Vec<String> = row_deletion
                 .primary_key
                 .iter()
@@ -195,15 +215,10 @@ impl Backend for SqliteConnection {
         .map_err(|e| e.to_string())
     }
 
-    async fn update(
-        &self,
-        table_name: &str,
-        updates: Vec<RowUpdate>,
-        deletions: Vec<RowDeletion>,
-    ) -> Result<(), String> {
+    async fn update(&self, table_name: &str, changes: DataGridChanges) -> Result<(), String> {
         let mut tx = self.pool.begin().await.map_err(|e| e.to_string())?;
 
-        for query in self.queries_for_update(table_name, updates, deletions)? {
+        for query in self.queries_for_update(table_name, changes)? {
             sqlx::query(AssertSqlSafe(query))
                 .execute(&mut *tx)
                 .await
@@ -217,12 +232,9 @@ impl Backend for SqliteConnection {
     fn query_for_update(
         &self,
         table_name: &str,
-        updates: Vec<RowUpdate>,
-        deletions: Vec<RowDeletion>,
+        changes: DataGridChanges,
     ) -> Result<String, String> {
-        let query = self
-            .queries_for_update(table_name, updates, deletions)?
-            .join(";\n");
+        let query = self.queries_for_update(table_name, changes)?.join(";\n");
 
         Ok(query)
     }

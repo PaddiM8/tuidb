@@ -279,6 +279,16 @@ impl Keymap {
         insert_keybind(&mut base.keybinds, single(Char('i')), CommandKind::EditCell);
         insert_keybind(
             &mut base.keybinds,
+            single(Char('o')),
+            CommandKind::NewRowBelow,
+        );
+        insert_keybind(
+            &mut base.keybinds,
+            shift(Char('O')),
+            CommandKind::NewRowAbove,
+        );
+        insert_keybind(
+            &mut base.keybinds,
             shift(Char('Y')),
             CommandKind::OpenCopyDialog,
         );
